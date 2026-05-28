@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rail's Fitness Timer GUI Mockup</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1720;
+        --surface: #17212e;
+        --surface-raised: #1e2a39;
+        --line: #2a3748;
+        --text: #f8fafc;
+        --muted: #aab6c5;
+        --quiet: #708096;
+        --green: #39d98a;
+        --amber: #f6b94b;
+        --blue: #5ba7ff;
+        --red: #ff6b6b;
+        --complete: #d7dee8;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #0a0f15;
+        color: var(--text);
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          sans-serif;
+      }
+
+      .page {
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 36px;
+      }
+
+      .intro {
+        margin-bottom: 28px;
+      }
+
+      .intro h1 {
+        margin: 0 0 8px;
+        font-size: 34px;
+        line-height: 1.1;
+      }
+
+      .intro p {
+        max-width: 760px;
+        margin: 0;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1.6;
+      }
+
+      .screens {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        gap: 28px;
+        align-items: start;
+      }
+
+      .screen-wrap h2 {
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-size: 15px;
+        font-weight: 700;
+      }
+
+      .phone {
+        width: 330px;
+        min-height: 680px;
+        margin: 0 auto;
+        overflow: hidden;
+        border: 1px solid #263446;
+        border-radius: 34px;
+        background: var(--bg);
+        box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+      }
+
+      .status {
+        display: flex;
+        justify-content: space-between;
+        padding: 14px 22px 8px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .content {
+        padding: 18px 20px 24px;
+      }
+
+      .topline {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+
+      .title {
+        margin: 0;
+        font-size: 28px;
+        line-height: 1.05;
+        letter-spacing: 0;
+      }
+
+      .subtitle {
+        margin: 6px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .icon-button {
+        display: grid;
+        width: 44px;
+        height: 44px;
+        place-items: center;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--surface);
+        color: var(--text);
+        font-size: 20px;
+      }
+
+      .tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 16px;
+        overflow: hidden;
+      }
+
+      .tab {
+        padding: 8px 12px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .tab.active {
+        border-color: var(--green);
+        background: rgb(57 217 138 / 14%);
+        color: var(--green);
+      }
+
+      .card {
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--surface);
+      }
+
+      .card + .card,
+      .metric-grid + .card,
+      .section + .section {
+        margin-top: 12px;
+      }
+
+      .card-head {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .card-title {
+        margin: 0;
+        font-size: 17px;
+        line-height: 1.25;
+      }
+
+      .card-meta,
+      .small {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      .badge {
+        align-self: flex-start;
+        padding: 5px 8px;
+        border-radius: 999px;
+        background: rgb(91 167 255 / 13%);
+        color: var(--blue);
+        font-size: 11px;
+        font-weight: 800;
+        white-space: nowrap;
+      }
+
+      .badge.green {
+        background: rgb(57 217 138 / 13%);
+        color: var(--green);
+      }
+
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 12px;
+      }
+
+      .chip {
+        padding: 6px 8px;
+        border-radius: 10px;
+        background: var(--surface-raised);
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .bottom-action {
+        width: 100%;
+        min-height: 52px;
+        margin-top: 18px;
+        border: 0;
+        border-radius: 16px;
+        background: var(--green);
+        color: #08130d;
+        font-size: 15px;
+        font-weight: 900;
+      }
+
+      .secondary-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 8px;
+        margin-top: 10px;
+      }
+
+      .secondary {
+        min-height: 44px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--surface);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      .metric-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 16px;
+      }
+
+      .metric {
+        padding: 13px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--surface);
+      }
+
+      .metric span {
+        display: block;
+        color: var(--quiet);
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .metric strong {
+        display: block;
+        margin-top: 4px;
+        font-size: 17px;
+      }
+
+      .section h3 {
+        margin: 18px 0 10px;
+        font-size: 15px;
+      }
+
+      .exercise {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 42px;
+        border-bottom: 1px solid rgb(42 55 72 / 70%);
+        color: var(--text);
+        font-size: 14px;
+      }
+
+      .exercise:last-child {
+        border-bottom: 0;
+      }
+
+      .field {
+        margin-top: 12px;
+      }
+
+      .field label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      .input {
+        min-height: 46px;
+        padding: 13px 14px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--surface);
+        color: var(--text);
+        font-size: 14px;
+      }
+
+      .stepper {
+        display: grid;
+        grid-template-columns: 42px 1fr 42px;
+        align-items: center;
+        min-height: 46px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--surface);
+      }
+
+      .stepper button {
+        height: 46px;
+        border: 0;
+        background: var(--surface-raised);
+        color: var(--text);
+        font-size: 20px;
+        font-weight: 900;
+      }
+
+      .stepper span {
+        text-align: center;
+        color: var(--text);
+        font-size: 14px;
+        font-weight: 900;
+      }
+
+      .split {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+
+      .timer-screen {
+        background:
+          radial-gradient(circle at 50% 18%, rgb(57 217 138 / 22%), transparent 34%),
+          var(--bg);
+      }
+
+      .phase {
+        margin-top: 54px;
+        color: var(--green);
+        text-align: center;
+        font-size: 22px;
+        font-weight: 900;
+      }
+
+      .current-exercise {
+        margin-top: 8px;
+        color: var(--text);
+        text-align: center;
+        font-size: 18px;
+        font-weight: 800;
+      }
+
+      .timer {
+        margin: 26px 0 14px;
+        text-align: center;
+        font-size: 78px;
+        font-weight: 950;
+        line-height: 1;
+      }
+
+      .progress-track {
+        height: 10px;
+        margin: 28px 0 18px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: var(--surface-raised);
+      }
+
+      .progress-fill {
+        width: 62%;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--green);
+      }
+
+      .timer-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 22px;
+      }
+
+      .pause {
+        grid-column: span 2;
+        min-height: 56px;
+        border: 0;
+        border-radius: 18px;
+        background: var(--green);
+        color: #08130d;
+        font-weight: 950;
+        font-size: 16px;
+      }
+
+      .danger {
+        color: var(--red);
+      }
+
+      .complete-mark {
+        display: grid;
+        width: 92px;
+        height: 92px;
+        margin: 62px auto 24px;
+        place-items: center;
+        border-radius: 50%;
+        background: rgb(57 217 138 / 16%);
+        color: var(--green);
+        font-size: 42px;
+        font-weight: 950;
+      }
+
+      .center {
+        text-align: center;
+      }
+
+      @media (width <= 760px) {
+        .page {
+          padding: 22px 12px;
+        }
+
+        .phone {
+          width: min(100%, 330px);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <section class="intro">
+        <h1>Rail's Fitness Timer GUI Mockup</h1>
+        <p>
+          Static visual direction for the first Python prototype. These screens model the
+          template-first workflow before we implement the GUI.
+        </p>
+      </section>
+
+      <section class="screens">
+        <div class="screen-wrap">
+          <h2>Templates</h2>
+          <div class="phone">
+            <div class="status"><span>9:41</span><span>100%</span></div>
+            <div class="content">
+              <div class="topline">
+                <div>
+                  <h1 class="title">Rail's<br />Fitness Timer</h1>
+                  <p class="subtitle">Choose a template and start training.</p>
+                </div>
+                <div class="icon-button">+</div>
+              </div>
+
+              <div class="tabs">
+                <div class="tab active">All</div>
+                <div class="tab">Strength</div>
+                <div class="tab">Cardio</div>
+                <div class="tab">Recovery</div>
+              </div>
+
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Classic HIIT</h2>
+                    <div class="card-meta">Cardio · HIIT</div>
+                  </div>
+                  <div class="badge green">Cardio</div>
+                </div>
+                <div class="chips">
+                  <span class="chip">5 exercises</span>
+                  <span class="chip">40/20</span>
+                  <span class="chip">4 rounds</span>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Full-body Circuit</h2>
+                    <div class="card-meta">Strength · Circuit Training</div>
+                  </div>
+                  <div class="badge green">Strength</div>
+                </div>
+                <div class="chips">
+                  <span class="chip">6 stations</span>
+                  <span class="chip">40 sec</span>
+                  <span class="chip">90 sec rest</span>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Tabata Block</h2>
+                    <div class="card-meta">Cardio · Tabata</div>
+                  </div>
+                  <div class="badge green">Cardio</div>
+                </div>
+                <div class="chips">
+                  <span class="chip">20/10</span>
+                  <span class="chip">8 rounds</span>
+                  <span class="chip">1 block</span>
+                </div>
+              </article>
+
+              <button class="bottom-action">Create template</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-wrap">
+          <h2>Template Details</h2>
+          <div class="phone">
+            <div class="status"><span>9:41</span><span>100%</span></div>
+            <div class="content">
+              <div class="topline">
+                <div class="icon-button">‹</div>
+                <div class="icon-button">⋯</div>
+              </div>
+              <h1 class="title">Full-body Circuit</h1>
+              <p class="subtitle">
+                Strength · Circuit Training
+              </p>
+              <p class="subtitle">
+                Full-body conditioning, strength endurance, and group training.
+              </p>
+
+              <div class="metric-grid">
+                <div class="metric"><span>Work</span><strong>40 sec</strong></div>
+                <div class="metric"><span>Transition</span><strong>20 sec</strong></div>
+                <div class="metric"><span>Rounds</span><strong>4</strong></div>
+                <div class="metric"><span>Round rest</span><strong>90 sec</strong></div>
+              </div>
+
+              <section class="section">
+                <h3>Exercises</h3>
+                <div class="card">
+                  <div class="exercise"><span>Squats</span><span>40 sec</span></div>
+                  <div class="exercise"><span>Push-ups</span><span>40 sec</span></div>
+                  <div class="exercise"><span>Lunges</span><span>40 sec</span></div>
+                  <div class="exercise"><span>Plank</span><span>40 sec</span></div>
+                  <div class="exercise"><span>Dumbbell rows</span><span>40 sec</span></div>
+                  <div class="exercise"><span>Mountain climbers</span><span>40 sec</span></div>
+                </div>
+              </section>
+
+              <button class="bottom-action">Start workout</button>
+              <div class="secondary-row">
+                <button class="secondary">Edit</button>
+                <button class="secondary">Duplicate</button>
+                <button class="secondary">Rename</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-wrap">
+          <h2>Template Editor</h2>
+          <div class="phone">
+            <div class="status"><span>9:41</span><span>100%</span></div>
+            <div class="content">
+              <div class="topline">
+                <div class="icon-button">‹</div>
+                <div class="icon-button">✓</div>
+              </div>
+              <h1 class="title">Edit template</h1>
+              <p class="subtitle">Keep the common settings simple and visible.</p>
+
+              <div class="field">
+                <label>Training name</label>
+                <div class="input">Full-body Circuit</div>
+              </div>
+              <div class="field">
+                <label>Category</label>
+                <div class="input">Strength</div>
+              </div>
+              <div class="field">
+                <label>Training type</label>
+                <div class="input">Circuit Training</div>
+              </div>
+
+              <div class="split">
+                <div class="field">
+                  <label>Work</label>
+                  <div class="stepper">
+                    <button>-</button>
+                    <span>40 sec</span>
+                    <button>+</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Transition</label>
+                  <div class="stepper">
+                    <button>-</button>
+                    <span>20 sec</span>
+                    <button>+</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="split">
+                <div class="field">
+                  <label>Rounds</label>
+                  <div class="stepper">
+                    <button>-</button>
+                    <span>4</span>
+                    <button>+</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Round rest</label>
+                  <div class="stepper">
+                    <button>-</button>
+                    <span>90 sec</span>
+                    <button>+</button>
+                  </div>
+                </div>
+              </div>
+
+              <section class="section">
+                <h3>Exercises</h3>
+                <div class="card">
+                  <div class="exercise"><span>Squats</span><span>≡</span></div>
+                  <div class="exercise"><span>Push-ups</span><span>≡</span></div>
+                  <div class="exercise"><span>Lunges</span><span>≡</span></div>
+                  <div class="exercise"><span>Plank</span><span>≡</span></div>
+                </div>
+              </section>
+
+              <button class="bottom-action">Add exercise</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-wrap">
+          <h2>Active Timer</h2>
+          <div class="phone timer-screen">
+            <div class="status"><span>9:41</span><span>100%</span></div>
+            <div class="content">
+              <div class="topline">
+                <div class="icon-button">‹</div>
+                <div class="small">Round 2 of 4</div>
+              </div>
+
+              <div class="phase">WORK</div>
+              <div class="current-exercise">Push-ups</div>
+              <div class="timer">00:28</div>
+              <div class="small center">Next: Lunges · Rest in 28 sec</div>
+
+              <div class="progress-track">
+                <div class="progress-fill"></div>
+              </div>
+
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Coming next</h2>
+                    <div class="card-meta">20 sec transition</div>
+                  </div>
+                  <div class="badge">Rest</div>
+                </div>
+              </article>
+
+              <div class="timer-actions">
+                <button class="pause">Pause</button>
+                <button class="secondary">Skip</button>
+                <button class="secondary danger">Finish</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-wrap">
+          <h2>Workout Complete</h2>
+          <div class="phone">
+            <div class="status"><span>9:41</span><span>100%</span></div>
+            <div class="content">
+              <div class="complete-mark">✓</div>
+              <h1 class="title center">Workout complete</h1>
+              <p class="subtitle center">Full-body Circuit finished successfully.</p>
+
+              <div class="metric-grid">
+                <div class="metric"><span>Total time</span><strong>31:20</strong></div>
+                <div class="metric"><span>Rounds</span><strong>4 / 4</strong></div>
+                <div class="metric"><span>Exercises</span><strong>6</strong></div>
+                <div class="metric"><span>Intensity</span><strong>Hard</strong></div>
+              </div>
+
+              <button class="bottom-action">Repeat workout</button>
+              <div class="secondary-row">
+                <button class="secondary">Edit</button>
+                <button class="secondary">Templates</button>
+                <button class="secondary">Done</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
