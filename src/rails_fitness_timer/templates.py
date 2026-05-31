@@ -20,6 +20,14 @@ class IntensityTarget(str, Enum):
     MAX = "max effort"
 
 
+class TrainingCategory(str, Enum):
+    CARDIO = "Cardio"
+    STRENGTH = "Strength"
+    RECOVERY = "Recovery"
+    SKILL = "Skill"
+    MIXED = "Mixed"
+
+
 @dataclass(frozen=True)
 class Exercise:
     name: str
@@ -31,6 +39,7 @@ class Exercise:
 @dataclass(frozen=True)
 class WorkoutTemplate:
     name: str
+    category: TrainingCategory
     training_type: TrainingType
     purpose: str
     warmup_seconds: int = 0
@@ -57,10 +66,56 @@ class WorkoutTemplate:
     def exercise_count(self) -> int:
         return len(self.exercises)
 
+    @property
+    def estimated_duration_seconds(self) -> int:
+        if self.total_duration_seconds is not None:
+            main_duration = self.total_duration_seconds
+        else:
+            per_exercise = (
+                self.work_seconds + self.rest_seconds + self.transition_seconds
+            )
+            per_round = self.exercise_count * per_exercise
+            round_rests = max(self.rounds - 1, 0) * self.rest_between_rounds_seconds
+            main_duration = (per_round * self.rounds) + round_rests
+
+        block_rests = max(self.blocks - 1, 0) * self.rest_between_blocks_seconds
+        return (
+            self.warmup_seconds
+            + self.preparation_seconds
+            + main_duration
+            + block_rests
+            + self.cooldown_seconds
+        )
+
+    @property
+    def key_parameters(self) -> tuple[str, ...]:
+        parameters: list[str] = []
+
+        if self.work_seconds and self.rest_seconds:
+            parameters.append(f"{self.work_seconds}/{self.rest_seconds}")
+        elif self.work_seconds:
+            parameters.append(f"{self.work_seconds} sec work")
+        elif self.total_duration_seconds:
+            parameters.append(format_duration(self.total_duration_seconds))
+
+        if self.exercise_count:
+            label = "exercise" if self.exercise_count == 1 else "exercises"
+            parameters.append(f"{self.exercise_count} {label}")
+
+        if self.rounds:
+            label = "round" if self.rounds == 1 else "rounds"
+            parameters.append(f"{self.rounds} {label}")
+
+        if self.blocks > 1:
+            parameters.append(f"{self.blocks} blocks")
+
+        return tuple(parameters)
+
 
 DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     WorkoutTemplate(
         name="Classic HIIT",
+        category=TrainingCategory.CARDIO,
         training_type=TrainingType.HIIT,
         purpose="High-intensity cardio, fat loss, conditioning, and power endurance.",
         warmup_seconds=300,
@@ -80,6 +135,7 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     ),
     WorkoutTemplate(
         name="Full-body Circuit",
+        category=TrainingCategory.STRENGTH,
         training_type=TrainingType.CIRCUIT,
         purpose="Full-body conditioning, strength endurance, and group training.",
         warmup_seconds=300,
@@ -101,6 +157,7 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     ),
     WorkoutTemplate(
         name="Tabata Block",
+        category=TrainingCategory.CARDIO,
         training_type=TrainingType.TABATA,
         purpose="Very short and very intense conditioning.",
         warmup_seconds=300,
@@ -120,6 +177,7 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     ),
     WorkoutTemplate(
         name="12-minute EMOM",
+        category=TrainingCategory.MIXED,
         training_type=TrainingType.EMOM,
         purpose="Strength, conditioning, pacing, and work capacity.",
         warmup_seconds=300,
@@ -136,6 +194,7 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     ),
     WorkoutTemplate(
         name="Boxing Rounds",
+        category=TrainingCategory.SKILL,
         training_type=TrainingType.BOXING,
         purpose="Fight conditioning, skill practice, and cardio endurance.",
         warmup_seconds=300,
@@ -156,6 +215,7 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
     ),
     WorkoutTemplate(
         name="Mobility Reset",
+        category=TrainingCategory.RECOVERY,
         training_type=TrainingType.MOBILITY,
         purpose="Joint range of motion, movement quality, flexibility, and recovery.",
         preparation_seconds=30,
@@ -179,3 +239,10 @@ DEFAULT_TEMPLATES: tuple[WorkoutTemplate, ...] = (
 
 def get_default_templates() -> tuple[WorkoutTemplate, ...]:
     return DEFAULT_TEMPLATES
+
+
+def format_duration(seconds: int) -> str:
+    minutes, remaining_seconds = divmod(seconds, 60)
+    if remaining_seconds == 0:
+        return f"{minutes} min"
+    return f"{minutes}:{remaining_seconds:02d}"
