@@ -24,12 +24,39 @@ class SoundCue(str, Enum):
     PREPARATION_COUNTDOWN = "preparation_countdown"
     FINAL_COUNTDOWN = "final_countdown"
     WORK_MIDPOINT = "work_midpoint"
+    FIRST_EXERCISE_START = "first_exercise_start"
+    ROUND_START = "round_start"
+    LAST_ROUND_START = "last_round_start"
+    LAST_EXERCISE_START = "last_exercise_start"
+    WORKOUT_COMPLETE = "workout_complete"
+    WORKOUT_FANFARE = "workout_fanfare"
 
 
 SOUND_CUE_BELL_PATTERNS = {
     SoundCue.PREPARATION_COUNTDOWN: (0,),
-    SoundCue.FINAL_COUNTDOWN: (0, 80, 180, 360),
-    SoundCue.WORK_MIDPOINT: (0, 100, 200),
+    SoundCue.FINAL_COUNTDOWN: (0,),
+    SoundCue.WORK_MIDPOINT: (0,),
+    SoundCue.FIRST_EXERCISE_START: (0,),
+    SoundCue.ROUND_START: (0,),
+    SoundCue.LAST_ROUND_START: (0,),
+    SoundCue.LAST_EXERCISE_START: (0,),
+    SoundCue.WORKOUT_COMPLETE: (0, 220, 440),
+    SoundCue.WORKOUT_FANFARE: (0, 260, 520),
+}
+NATIVE_SOUND_NAMES = {
+    SoundCue.PREPARATION_COUNTDOWN: "Ping",
+    SoundCue.FINAL_COUNTDOWN: "Bottle",
+    SoundCue.WORK_MIDPOINT: "Glass",
+    SoundCue.WORKOUT_COMPLETE: "Hero",
+}
+NATIVE_SOUND_SEQUENCES = {
+    SoundCue.WORKOUT_FANFARE: (("Tink", 0), ("Glass", 260), ("Hero", 560)),
+}
+VOICE_CUE_MESSAGES = {
+    SoundCue.FIRST_EXERCISE_START: "Let's go",
+    SoundCue.ROUND_START: "Round started",
+    SoundCue.LAST_ROUND_START: "Last round",
+    SoundCue.LAST_EXERCISE_START: "Last exercise",
 }
 
 
@@ -54,6 +81,8 @@ class TimerSnapshot:
     segment_duration_seconds: int
     next_title: str | None
     is_complete: bool = False
+    exercise_index: int = 0
+    total_exercises: int = 0
 
     @property
     def progress(self) -> float:
@@ -106,6 +135,8 @@ class ActiveTimer:
             total_segments=len(self.segments),
             segment_duration_seconds=segment.duration_seconds,
             next_title=next_title,
+            exercise_index=segment.exercise_index,
+            total_exercises=self.template.exercise_count,
         )
 
     def tick(self) -> TimerSnapshot:
@@ -250,12 +281,34 @@ def format_clock(seconds: int) -> str:
 
 def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
     if snapshot.is_complete:
-        return ()
+        return (SoundCue.WORKOUT_COMPLETE, SoundCue.WORKOUT_FANFARE)
 
     if snapshot.phase == TimerPhase.PREPARE and snapshot.segment_index == 0:
         if snapshot.seconds_remaining == PREPARATION_BEEP_SECONDS:
             return (SoundCue.PREPARATION_COUNTDOWN,)
         return ()
+
+    is_work_segment_start = (
+        snapshot.phase == TimerPhase.WORK
+        and snapshot.seconds_remaining == snapshot.segment_duration_seconds
+    )
+    if is_work_segment_start:
+        is_last_round = snapshot.round_number == snapshot.total_rounds
+        is_first_round = snapshot.round_number == 1
+        is_first_exercise = snapshot.exercise_index == 1
+        is_last_exercise = (
+            snapshot.total_exercises > 1
+            and snapshot.exercise_index == snapshot.total_exercises
+        )
+
+        if is_first_round and is_first_exercise:
+            return (SoundCue.FIRST_EXERCISE_START,)
+        if is_last_round and is_last_exercise:
+            return (SoundCue.LAST_EXERCISE_START,)
+        if is_first_exercise:
+            if is_last_round:
+                return (SoundCue.LAST_ROUND_START,)
+            return (SoundCue.ROUND_START,)
 
     if 0 < snapshot.seconds_remaining <= FINAL_COUNTDOWN_SECONDS:
         return (SoundCue.FINAL_COUNTDOWN,)
@@ -273,3 +326,15 @@ def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
 
 def bell_pattern_for_sound_cue(cue: SoundCue) -> tuple[int, ...]:
     return SOUND_CUE_BELL_PATTERNS[cue]
+
+
+def native_sound_name_for_sound_cue(cue: SoundCue) -> str | None:
+    return NATIVE_SOUND_NAMES.get(cue)
+
+
+def native_sound_sequence_for_sound_cue(cue: SoundCue) -> tuple[tuple[str, int], ...]:
+    return NATIVE_SOUND_SEQUENCES.get(cue, ())
+
+
+def voice_message_for_sound_cue(cue: SoundCue) -> str | None:
+    return VOICE_CUE_MESSAGES.get(cue)

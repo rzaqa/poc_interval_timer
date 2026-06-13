@@ -18,7 +18,10 @@ from rails_fitness_timer.timer import (
     bell_pattern_for_sound_cue,
     build_timer_segments,
     format_clock,
+    native_sound_name_for_sound_cue,
+    native_sound_sequence_for_sound_cue,
     sound_cues_for_snapshot,
+    voice_message_for_sound_cue,
 )
 
 
@@ -102,6 +105,28 @@ class TimerTimelineTest(unittest.TestCase):
             active_duration_seconds(classic_hiit),
             classic_hiit.estimated_duration_seconds,
         )
+
+    def test_round_rest_segment_uses_template_value(self) -> None:
+        template = WorkoutTemplate(
+            name="Custom rest",
+            category=TrainingCategory.STRENGTH,
+            training_type=TrainingType.CIRCUIT,
+            purpose="Test",
+            work_seconds=1,
+            rest_seconds=1,
+            rounds=2,
+            rest_between_rounds_seconds=17,
+            exercises=(Exercise("Squat"),),
+        )
+
+        round_rests = [
+            segment
+            for segment in build_timer_segments(template)
+            if segment.phase == TimerPhase.ROUND_REST
+        ]
+
+        self.assertEqual(len(round_rests), 1)
+        self.assertEqual(round_rests[0].duration_seconds, 17)
 
     def test_timer_tick_moves_to_next_segment(self) -> None:
         template = WorkoutTemplate(
@@ -206,15 +231,189 @@ class TimerTimelineTest(unittest.TestCase):
 
         self.assertIn(SoundCue.WORK_MIDPOINT, sound_cues_for_snapshot(snapshot))
 
-    def test_sound_cue_patterns_are_unique(self) -> None:
-        patterns = {
-            bell_pattern_for_sound_cue(SoundCue.PREPARATION_COUNTDOWN),
-            bell_pattern_for_sound_cue(SoundCue.FINAL_COUNTDOWN),
-            bell_pattern_for_sound_cue(SoundCue.WORK_MIDPOINT),
-        }
+    def test_first_exercise_in_workout_has_lets_go_voice_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=10,
+            round_number=1,
+            total_rounds=3,
+            segment_index=1,
+            total_segments=10,
+            segment_duration_seconds=10,
+            next_title="Rest",
+            exercise_index=1,
+            total_exercises=4,
+        )
 
-        self.assertEqual(len(patterns), 3)
-        self.assertGreater(len(bell_pattern_for_sound_cue(SoundCue.FINAL_COUNTDOWN)), 2)
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot), (SoundCue.FIRST_EXERCISE_START,)
+        )
+
+    def test_first_exercise_in_later_round_has_round_start_voice_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=10,
+            round_number=2,
+            total_rounds=3,
+            segment_index=5,
+            total_segments=10,
+            segment_duration_seconds=10,
+            next_title="Rest",
+            exercise_index=1,
+            total_exercises=4,
+        )
+
+        self.assertEqual(sound_cues_for_snapshot(snapshot), (SoundCue.ROUND_START,))
+
+    def test_skip_to_first_exercise_exposes_start_voice_cue(self) -> None:
+        template = WorkoutTemplate(
+            name="Skip test",
+            category=TrainingCategory.CARDIO,
+            training_type=TrainingType.HIIT,
+            purpose="Test",
+            work_seconds=10,
+            rest_seconds=5,
+            rounds=2,
+            exercises=(Exercise("Squat"), Exercise("Push-up")),
+        )
+        timer = ActiveTimer(template)
+
+        snapshot = timer.skip()
+
+        self.assertEqual(snapshot.title, "Squat")
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot), (SoundCue.FIRST_EXERCISE_START,)
+        )
+
+    def test_first_exercise_in_last_round_has_last_round_voice_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=10,
+            round_number=3,
+            total_rounds=3,
+            segment_index=8,
+            total_segments=10,
+            segment_duration_seconds=10,
+            next_title="Rest",
+            exercise_index=1,
+            total_exercises=4,
+        )
+
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot), (SoundCue.LAST_ROUND_START,)
+        )
+
+    def test_last_exercise_in_last_round_has_last_exercise_voice_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Burpees",
+            seconds_remaining=10,
+            round_number=3,
+            total_rounds=3,
+            segment_index=14,
+            total_segments=16,
+            segment_duration_seconds=10,
+            next_title="Workout complete",
+            exercise_index=4,
+            total_exercises=4,
+        )
+
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot), (SoundCue.LAST_EXERCISE_START,)
+        )
+
+    def test_later_exercises_do_not_repeat_round_start_voice_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Push-up",
+            seconds_remaining=10,
+            round_number=1,
+            total_rounds=3,
+            segment_index=3,
+            total_segments=10,
+            segment_duration_seconds=10,
+            next_title="Rest",
+            exercise_index=2,
+            total_exercises=4,
+        )
+
+        self.assertEqual(sound_cues_for_snapshot(snapshot), ())
+
+    def test_completed_workout_has_sound_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.COMPLETE,
+            title="Workout complete",
+            seconds_remaining=0,
+            round_number=1,
+            total_rounds=1,
+            segment_index=3,
+            total_segments=3,
+            segment_duration_seconds=0,
+            next_title=None,
+            is_complete=True,
+        )
+
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot),
+            (SoundCue.WORKOUT_COMPLETE, SoundCue.WORKOUT_FANFARE),
+        )
+
+    def test_final_countdown_uses_one_bell_per_second(self) -> None:
+        self.assertEqual(bell_pattern_for_sound_cue(SoundCue.FINAL_COUNTDOWN), (0,))
+
+    def test_work_midpoint_uses_one_bell(self) -> None:
+        self.assertEqual(bell_pattern_for_sound_cue(SoundCue.WORK_MIDPOINT), (0,))
+
+    def test_work_midpoint_uses_distinct_native_sound(self) -> None:
+        self.assertEqual(
+            native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT), "Glass"
+        )
+        self.assertNotEqual(
+            native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT),
+            native_sound_name_for_sound_cue(SoundCue.FINAL_COUNTDOWN),
+        )
+
+    def test_countdown_cues_use_native_sounds(self) -> None:
+        self.assertEqual(
+            native_sound_name_for_sound_cue(SoundCue.PREPARATION_COUNTDOWN), "Ping"
+        )
+        self.assertEqual(
+            native_sound_name_for_sound_cue(SoundCue.FINAL_COUNTDOWN), "Bottle"
+        )
+
+    def test_round_start_cues_use_voice_messages(self) -> None:
+        self.assertEqual(
+            voice_message_for_sound_cue(SoundCue.FIRST_EXERCISE_START), "Let's go"
+        )
+        self.assertEqual(
+            voice_message_for_sound_cue(SoundCue.ROUND_START), "Round started"
+        )
+        self.assertEqual(
+            voice_message_for_sound_cue(SoundCue.LAST_ROUND_START), "Last round"
+        )
+        self.assertEqual(
+            voice_message_for_sound_cue(SoundCue.LAST_EXERCISE_START),
+            "Last exercise",
+        )
+        self.assertIsNone(voice_message_for_sound_cue(SoundCue.FINAL_COUNTDOWN))
+
+    def test_completed_workout_uses_distinct_native_sound(self) -> None:
+        self.assertEqual(
+            native_sound_name_for_sound_cue(SoundCue.WORKOUT_COMPLETE), "Hero"
+        )
+        self.assertNotEqual(
+            native_sound_name_for_sound_cue(SoundCue.WORKOUT_COMPLETE),
+            native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT),
+        )
+
+    def test_completed_workout_uses_soft_fanfare_sequence(self) -> None:
+        self.assertEqual(
+            native_sound_sequence_for_sound_cue(SoundCue.WORKOUT_FANFARE),
+            (("Tink", 0), ("Glass", 260), ("Hero", 560)),
+        )
 
 
 if __name__ == "__main__":
