@@ -1,35 +1,53 @@
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 from dataclasses import replace
+from pathlib import Path
+from tkinter import TclError
 from typing import Callable, Literal
 
 import customtkinter as ctk
 
+from rails_fitness_timer.sound_settings import VOICE_CUES_TO_PREPARE
 from rails_fitness_timer.templates import (
     DEFAULT_TEMPLATES,
     Exercise,
     TrainingCategory,
     TrainingType,
+    WorkoutSection,
     WorkoutTemplate,
     format_duration,
 )
-
-
-WINDOW_WIDTH = 390
-WINDOW_HEIGHT = 760
-
-COLOR_BACKGROUND = "#0F1720"
-COLOR_SURFACE = "#17212E"
-COLOR_SURFACE_RAISED = "#1E2A39"
-COLOR_BORDER = "#2A3748"
-COLOR_TEXT = "#F8FAFC"
-COLOR_MUTED = "#AAB6C5"
-COLOR_QUIET = "#708096"
-COLOR_PRIMARY = "#39D98A"
-COLOR_AMBER = "#F6B94B"
-COLOR_BLUE = "#5BA7FF"
-COLOR_DANGER = "#FF6B6B"
+from rails_fitness_timer.timer import (
+    ActiveTimer,
+    TimerSnapshot,
+    active_duration_seconds,
+    bell_pattern_for_sound_cue,
+    native_sound_name_for_sound_cue,
+    native_sound_sequence_for_sound_cue,
+    sound_cues_for_snapshot,
+    voice_message_for_sound_cue,
+)
+from rails_fitness_timer.ui.screens.active_timer import render_active_timer
+from rails_fitness_timer.ui.screens.sound_settings import render_sound_settings
+from rails_fitness_timer.ui.screens.workout_results import render_workout_results
+from rails_fitness_timer.ui.theme import (
+    COLOR_BACKGROUND,
+    COLOR_BORDER,
+    COLOR_DANGER,
+    COLOR_MUTED,
+    COLOR_PRIMARY,
+    COLOR_QUIET,
+    COLOR_SURFACE,
+    COLOR_SURFACE_RAISED,
+    COLOR_SURFACE_REST,
+    COLOR_TEXT,
+    NATIVE_SOUND_VOLUME,
+    WINDOW_HEIGHT,
+    WINDOW_WIDTH,
+)
 
 
 class RailFitnessTimerApp(ctk.CTk):
@@ -48,16 +66,30 @@ class RailFitnessTimerApp(ctk.CTk):
         self.created_templates: list[WorkoutTemplate] = []
         self.selected_category: TrainingCategory | None = None
         self.active_template = self.default_templates[0]
+        self.active_timer: ActiveTimer | None = None
+        self.timer_running = False
+        self.timer_after_id: str | None = None
+        self.timer_render_callback: Callable[[], None] | None = None
+        self.timer_summary_scheduled = False
+        self.played_sound_cues: set[tuple[int, int, str]] = set()
+        self.voice_message_paths: dict[str, Path] = {}
         self._active_scroll_canvas = None
         self._active_scroll_axis: Literal["x", "y"] = "y"
         self.bind_all("<MouseWheel>", self._scroll_active_area, add="+")
         self.bind_all("<Button-4>", self._scroll_active_area, add="+")
         self.bind_all("<Button-5>", self._scroll_active_area, add="+")
+        self._prepare_voice_messages()
 
         self.show_templates()
 
     def clear_screen(self) -> None:
         self._active_scroll_canvas = None
+        if self.timer_after_id is not None:
+            self.after_cancel(self.timer_after_id)
+            self.timer_after_id = None
+        self.timer_render_callback = None
+        self.timer_summary_scheduled = False
+        self.played_sound_cues.clear()
         for widget in self.winfo_children():
             widget.destroy()
 
@@ -156,11 +188,17 @@ class RailFitnessTimerApp(ctk.CTk):
 
         ctk.CTkLabel(
             title_area,
-            text="Rail's\nFitness Timer",
+            text="RFT",
             justify="left",
             text_color=COLOR_TEXT,
-            font=ctk.CTkFont(size=30, weight="bold"),
+            font=ctk.CTkFont(size=44, weight="bold"),
         ).pack(anchor="w")
+        ctk.CTkLabel(
+            title_area,
+            text="Rail's Fitness Timer",
+            text_color=COLOR_MUTED,
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(anchor="w", pady=(4, 0))
         ctk.CTkLabel(
             title_area,
             text="Choose a template and start training.",
@@ -168,8 +206,25 @@ class RailFitnessTimerApp(ctk.CTk):
             font=ctk.CTkFont(size=13),
         ).pack(anchor="w", pady=(6, 0))
 
+        header_actions = ctk.CTkFrame(header, fg_color="transparent")
+        header_actions.pack(side="right", padx=(12, 0))
+
         ctk.CTkButton(
-            header,
+            header_actions,
+            text="⚙",
+            width=46,
+            height=46,
+            fg_color=COLOR_SURFACE,
+            hover_color=COLOR_SURFACE_RAISED,
+            border_width=1,
+            border_color=COLOR_BORDER,
+            text_color=COLOR_TEXT,
+            font=ctk.CTkFont(size=22, weight="bold"),
+            command=self.show_sound_settings,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            header_actions,
             text="+",
             width=46,
             height=46,
@@ -182,7 +237,7 @@ class RailFitnessTimerApp(ctk.CTk):
             command=lambda: self.show_editor(
                 self.default_templates[0], is_duplicate=True
             ),
-        ).pack(side="right", padx=(12, 0))
+        ).pack(side="left")
 
         self._render_category_filters(container)
         self._render_template_list(container)
@@ -345,7 +400,7 @@ class RailFitnessTimerApp(ctk.CTk):
 
         for value in (
             *template.key_parameters,
-            format_duration(template.estimated_duration_seconds),
+            format_duration(active_duration_seconds(template)),
         ):
             self._pill_label(
                 chips,
@@ -382,8 +437,13 @@ class RailFitnessTimerApp(ctk.CTk):
     def show_details(self, template: WorkoutTemplate) -> None:
         self.active_template = template
         screen = self.make_screen()
-        container = ctk.CTkFrame(screen, fg_color="transparent")
+        container = ctk.CTkScrollableFrame(
+            screen,
+            fg_color="transparent",
+            scrollbar_button_color=COLOR_SURFACE_RAISED,
+        )
         container.pack(fill="both", expand=True, padx=20, pady=18)
+        self._connect_scrollable_area(container)
 
         self._render_top_bar(
             container,
@@ -394,6 +454,13 @@ class RailFitnessTimerApp(ctk.CTk):
             ),
         )
 
+        ctk.CTkLabel(
+            container,
+            text="Workout details",
+            text_color=COLOR_MUTED,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(2, 0))
         ctk.CTkLabel(
             container,
             text=template.name,
@@ -419,27 +486,20 @@ class RailFitnessTimerApp(ctk.CTk):
         ).pack(fill="x", pady=(8, 16))
 
         self._metric_grid(container, template)
-        self._exercise_list(container, template)
 
         ctk.CTkButton(
             container,
             text="Start workout",
-            height=54,
-            corner_radius=16,
+            height=68,
+            corner_radius=18,
             fg_color=COLOR_PRIMARY,
             hover_color="#65E6A4",
             text_color="#08130D",
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=lambda: self.show_timer_placeholder(template),
-        ).pack(fill="x", pady=(18, 10))
+            font=ctk.CTkFont(size=18, weight="bold"),
+            command=lambda: self.show_active_timer(template),
+        ).pack(fill="x", pady=(22, 12))
 
-        actions = ctk.CTkFrame(container, fg_color="transparent")
-        actions.pack(fill="x")
-        self._small_action(actions, "Edit", lambda: self.show_editor(template))
-        self._small_action(
-            actions, "Duplicate", lambda: self.show_editor(template, is_duplicate=True)
-        )
-        self._small_action(actions, "Rename", lambda: self.show_editor(template))
+        self._exercise_list(container, template)
 
     def _render_top_bar(
         self,
@@ -490,13 +550,22 @@ class RailFitnessTimerApp(ctk.CTk):
                 f"{template.work_seconds} sec" if template.work_seconds else "By task",
             ),
             (
-                "Rest",
-                f"{template.rest_seconds or template.transition_seconds} sec"
-                if template.rest_seconds or template.transition_seconds
-                else "Remaining",
+                "Sections" if template.sections else "Rest",
+                (
+                    f"{template.section_count} {template.section_label.lower()}s"
+                    if template.sections
+                    else f"{template.rest_seconds or template.transition_seconds} sec"
+                    if template.rest_seconds or template.transition_seconds
+                    else "Remaining"
+                ),
             ),
-            ("Rounds", str(template.rounds)),
-            ("Duration", format_duration(template.estimated_duration_seconds)),
+            (
+                "Rounds",
+                str(max((section.rounds for section in template.sections), default=0))
+                if template.sections
+                else str(template.rounds),
+            ),
+            ("Duration", format_duration(active_duration_seconds(template))),
         )
 
         for index, (label, value) in enumerate(metrics):
@@ -522,7 +591,29 @@ class RailFitnessTimerApp(ctk.CTk):
                 font=ctk.CTkFont(size=17, weight="bold"),
             ).pack(anchor="w", padx=13, pady=(3, 12))
 
+    def _duration_summary_detail(self, template: WorkoutTemplate) -> str:
+        if template.sections:
+            section_label = template.section_label.lower()
+            section_label = (
+                section_label if template.section_count == 1 else f"{section_label}s"
+            )
+            return (
+                f"{template.section_count} {section_label} · "
+                f"{template.exercise_count} exercises"
+            )
+
+        return (
+            f"{template.exercise_count} exercises · "
+            f"{template.rounds} rounds · "
+            f"{template.work_seconds}s work / "
+            f"{template.rest_seconds or template.transition_seconds}s rest"
+        )
+
     def _exercise_list(self, parent: ctk.CTkFrame, template: WorkoutTemplate) -> None:
+        if template.sections:
+            self._section_list(parent, template)
+            return
+
         ctk.CTkLabel(
             parent,
             text="Exercises",
@@ -531,9 +622,10 @@ class RailFitnessTimerApp(ctk.CTk):
             anchor="w",
         ).pack(fill="x", pady=(18, 8))
 
+        list_height = min(190, max(88, template.exercise_count * 44 + 18))
         list_frame = ctk.CTkScrollableFrame(
             parent,
-            height=190,
+            height=list_height,
             fg_color=COLOR_SURFACE,
             corner_radius=18,
             border_width=1,
@@ -564,6 +656,62 @@ class RailFitnessTimerApp(ctk.CTk):
                 text_color=COLOR_MUTED,
                 font=ctk.CTkFont(size=12, weight="bold"),
             ).pack(side="right", padx=8)
+
+    def _section_list(self, parent: ctk.CTkFrame, template: WorkoutTemplate) -> None:
+        section_label = template.section_label
+        ctk.CTkLabel(
+            parent,
+            text=f"{section_label}s",
+            text_color=COLOR_TEXT,
+            font=ctk.CTkFont(size=16, weight="bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(18, 8))
+
+        list_height = min(300, max(130, template.section_count * 112))
+        list_frame = ctk.CTkScrollableFrame(
+            parent,
+            height=list_height,
+            fg_color=COLOR_SURFACE,
+            corner_radius=18,
+            border_width=1,
+            border_color=COLOR_BORDER,
+            scrollbar_button_color=COLOR_SURFACE_RAISED,
+        )
+        list_frame.pack(fill="x")
+        self._connect_scrollable_area(list_frame)
+
+        for section in template.sections:
+            section_frame = ctk.CTkFrame(list_frame, fg_color="transparent")
+            section_frame.pack(fill="x", padx=6, pady=7)
+            ctk.CTkLabel(
+                section_frame,
+                text=section.name,
+                text_color=COLOR_TEXT,
+                font=ctk.CTkFont(size=15, weight="bold"),
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=(4, 2))
+            ctk.CTkLabel(
+                section_frame,
+                text=(
+                    f"{section.exercise_count} exercises · {section.rounds} rounds · "
+                    f"{section.rest_between_exercises_seconds}s exercise rest · "
+                    f"{section.rest_between_rounds_seconds}s round rest · "
+                    f"{section.rest_after_section_seconds}s {section_label.lower()} rest"
+                ),
+                text_color=COLOR_MUTED,
+                font=ctk.CTkFont(size=11),
+                anchor="w",
+                wraplength=320,
+            ).pack(fill="x", padx=8, pady=(0, 4))
+
+            for exercise in section.exercises:
+                ctk.CTkLabel(
+                    section_frame,
+                    text=f"• {exercise.name}",
+                    text_color=COLOR_TEXT,
+                    font=ctk.CTkFont(size=13),
+                    anchor="w",
+                ).pack(fill="x", padx=14, pady=1)
 
     def _small_action(
         self, parent: ctk.CTkFrame, text: str, command: Callable[[], None]
@@ -605,7 +753,6 @@ class RailFitnessTimerApp(ctk.CTk):
                 else template.name
             ),
         )
-        name_var = ctk.StringVar(value=editing_template.name)
         category_var = ctk.StringVar(value=editing_template.category.value)
         training_type_var = ctk.StringVar(value=editing_template.training_type.value)
         work_var = ctk.IntVar(value=editing_template.work_seconds)
@@ -614,14 +761,135 @@ class RailFitnessTimerApp(ctk.CTk):
         )
         rounds_var = ctk.IntVar(value=editing_template.rounds)
         round_rest_var = ctk.IntVar(value=editing_template.rest_between_rounds_seconds)
+        stepper_normalizers: list[Callable[[], None]] = []
         exercise_items = list(editing_template.exercises)
-        exercise_name_vars: list[ctk.StringVar] = [
-            ctk.StringVar(value=exercise.name) for exercise in exercise_items
+        exercise_names = [exercise.name for exercise in exercise_items]
+        exercise_entries: list[ctk.CTkEntry] = []
+        uses_sections = bool(
+            editing_template.sections
+        ) or editing_template.training_type in {
+            TrainingType.CIRCUIT,
+            TrainingType.HIIT,
+        }
+        initial_sections = editing_template.sections
+        if uses_sections and not initial_sections:
+            initial_sections = (
+                WorkoutSection(
+                    name=f"{editing_template.section_label} 1",
+                    exercises=editing_template.exercises or (Exercise("New exercise"),),
+                    rounds=editing_template.rounds,
+                    rest_between_exercises_seconds=rest_var.get(),
+                    rest_between_rounds_seconds=round_rest_var.get(),
+                    rest_after_section_seconds=60,
+                ),
+            )
+        section_states: list[dict[str, object]] = [
+            {
+                "name": section.name,
+                "work_seconds": next(
+                    (
+                        exercise.duration_seconds
+                        for exercise in section.exercises
+                        if exercise.duration_seconds is not None
+                    ),
+                    editing_template.work_seconds,
+                ),
+                "rounds": section.rounds,
+                "rest_between_exercises_seconds": section.rest_between_exercises_seconds,
+                "rest_between_rounds_seconds": section.rest_between_rounds_seconds,
+                "rest_after_section_seconds": section.rest_after_section_seconds,
+                "exercises": [exercise.name for exercise in section.exercises],
+            }
+            for section in initial_sections
         ]
+        section_name_entries: list[ctk.CTkEntry] = []
+        section_exercise_entries: list[list[ctk.CTkEntry]] = []
+
+        def sync_exercise_names() -> None:
+            for index, exercise_entry in enumerate(exercise_entries):
+                if index < len(exercise_names) and self._widget_exists(exercise_entry):
+                    exercise_names[index] = exercise_entry.get()
+
+        def sync_section_state() -> None:
+            for section_index, section_entry in enumerate(section_name_entries):
+                if section_index >= len(section_states):
+                    continue
+                if self._widget_exists(section_entry):
+                    section_states[section_index]["name"] = section_entry.get()
+
+            for section_index, exercise_entry_group in enumerate(
+                section_exercise_entries
+            ):
+                if section_index >= len(section_states):
+                    continue
+                exercise_names_for_section = section_states[section_index]["exercises"]
+                if not isinstance(exercise_names_for_section, list):
+                    continue
+                for exercise_index, exercise_entry in enumerate(exercise_entry_group):
+                    if exercise_index >= len(exercise_names_for_section):
+                        continue
+                    if self._widget_exists(exercise_entry):
+                        exercise_names_for_section[exercise_index] = (
+                            exercise_entry.get()
+                        )
+
+        def build_section_templates() -> tuple[WorkoutSection, ...]:
+            sync_section_state()
+            sections: list[WorkoutSection] = []
+            for index, section_state in enumerate(section_states, start=1):
+                raw_exercises = section_state["exercises"]
+                exercise_names_for_section = (
+                    raw_exercises if isinstance(raw_exercises, list) else []
+                )
+                section_exercises = tuple(
+                    Exercise(str(exercise_name).strip() or "New exercise")
+                    for exercise_name in exercise_names_for_section
+                )
+                if not section_exercises:
+                    section_exercises = (Exercise("New exercise"),)
+
+                section_work_seconds = max(int(section_state["work_seconds"]), 0)
+                sections.append(
+                    WorkoutSection(
+                        name=str(section_state["name"]).strip()
+                        or f"{editing_template.section_label} {index}",
+                        exercises=tuple(
+                            replace(exercise, duration_seconds=section_work_seconds)
+                            for exercise in section_exercises
+                        ),
+                        rounds=max(int(section_state["rounds"]), 1),
+                        rest_between_exercises_seconds=max(
+                            int(section_state["rest_between_exercises_seconds"]), 0
+                        ),
+                        rest_between_rounds_seconds=max(
+                            int(section_state["rest_between_rounds_seconds"]), 0
+                        ),
+                        rest_after_section_seconds=max(
+                            int(section_state["rest_after_section_seconds"]), 0
+                        ),
+                    )
+                )
+            return tuple(sections)
 
         def build_edited_template() -> WorkoutTemplate:
             selected_category = TrainingCategory(category_var.get())
             selected_training_type = TrainingType(training_type_var.get())
+            edited_sections = build_section_templates() if uses_sections else ()
+            if edited_sections:
+                edited_exercises = tuple(
+                    exercise
+                    for section in edited_sections
+                    for exercise in section.exercises
+                )
+            else:
+                sync_exercise_names()
+                edited_exercises = tuple(
+                    replace(
+                        exercise,
+                        name=exercise_names[index].strip() or exercise.name,
+                    )
+                    for index, exercise in enumerate(exercise_items)
+                )
             rest_seconds = (
                 rest_var.get()
                 if editing_template.rest_seconds
@@ -634,38 +902,41 @@ class RailFitnessTimerApp(ctk.CTk):
                 else 0
             )
             transition_seconds = 0 if rest_seconds else rest_var.get()
-
-            return replace(
-                editing_template,
-                name=name_var.get().strip() or editing_template.name,
-                category=selected_category,
-                training_type=selected_training_type,
-                work_seconds=max(work_var.get(), 0),
+            edited_time_settings = replace(
+                editing_template.time_settings,
+                work_seconds=(
+                    max(int(section_states[0]["work_seconds"]), 0)
+                    if edited_sections
+                    else max(work_var.get(), 0)
+                ),
                 rest_seconds=max(rest_seconds, 0),
                 transition_seconds=max(transition_seconds, 0),
                 rounds=max(rounds_var.get(), 1),
                 rest_between_rounds_seconds=max(round_rest_var.get(), 0),
-                exercises=tuple(
-                    replace(
-                        exercise,
-                        name=exercise_name_vars[index].get().strip() or exercise.name,
-                    )
-                    for index, exercise in enumerate(exercise_items)
-                ),
+            )
+
+            return replace(
+                editing_template,
+                name=(
+                    name_entry.get().strip()
+                    if self._widget_exists(name_entry)
+                    else editing_template.name
+                )
+                or editing_template.name,
+                category=selected_category,
+                training_type=selected_training_type,
+                time_settings=edited_time_settings,
+                exercises=edited_exercises,
+                sections=edited_sections,
             )
 
         def refresh_duration_summary() -> None:
             estimated_template = build_edited_template()
             duration_value.configure(
-                text=format_duration(estimated_template.estimated_duration_seconds)
+                text=format_duration(active_duration_seconds(estimated_template))
             )
             summary_detail.configure(
-                text=(
-                    f"{estimated_template.exercise_count} exercises · "
-                    f"{estimated_template.rounds} rounds · "
-                    f"{estimated_template.work_seconds}s work / "
-                    f"{estimated_template.rest_seconds or estimated_template.transition_seconds}s rest"
-                )
+                text=self._duration_summary_detail(estimated_template)
             )
 
         screen = self.make_screen()
@@ -698,7 +969,9 @@ class RailFitnessTimerApp(ctk.CTk):
             wraplength=330,
         ).pack(fill="x", pady=(0, 16))
 
-        self._entry_field(container, "Training name", name_var)
+        name_entry = self._entry_field(
+            container, "Training name", editing_template.name
+        )
         self._option_field(
             container,
             "Category",
@@ -744,55 +1017,63 @@ class RailFitnessTimerApp(ctk.CTk):
         )
         summary_detail.pack(fill="x", padx=16, pady=(0, 14))
 
-        two_column = ctk.CTkFrame(container, fg_color="transparent")
-        two_column.pack(fill="x")
-        two_column.grid_columnconfigure((0, 1), weight=1, uniform="fields")
+        if not uses_sections:
+            two_column = ctk.CTkFrame(container, fg_color="transparent")
+            two_column.pack(fill="x")
+            two_column.grid_columnconfigure((0, 1), weight=1, uniform="fields")
 
-        self._stepper_control(
-            two_column,
-            "Work",
-            work_var,
-            "sec",
-            5,
-            0,
-            0,
-            on_change=refresh_duration_summary,
-        )
-        self._stepper_control(
-            two_column,
-            "Rest",
-            rest_var,
-            "sec",
-            5,
-            0,
-            1,
-            on_change=refresh_duration_summary,
-        )
-        self._stepper_control(
-            two_column,
-            "Rounds",
-            rounds_var,
-            "",
-            1,
-            1,
-            0,
-            on_change=refresh_duration_summary,
-        )
-        self._stepper_control(
-            two_column,
-            "Round rest",
-            round_rest_var,
-            "sec",
-            5,
-            1,
-            1,
-            on_change=refresh_duration_summary,
-        )
+            self._stepper_control(
+                two_column,
+                "Work",
+                work_var,
+                "sec",
+                1,
+                0,
+                0,
+                on_change=refresh_duration_summary,
+                register_normalizer=stepper_normalizers.append,
+            )
+            self._stepper_control(
+                two_column,
+                "Rest",
+                rest_var,
+                "sec",
+                1,
+                0,
+                1,
+                on_change=refresh_duration_summary,
+                register_normalizer=stepper_normalizers.append,
+            )
+            self._stepper_control(
+                two_column,
+                "Rounds",
+                rounds_var,
+                "",
+                1,
+                1,
+                0,
+                on_change=refresh_duration_summary,
+                register_normalizer=stepper_normalizers.append,
+            )
+            self._stepper_control(
+                two_column,
+                "Round rest",
+                round_rest_var,
+                "sec",
+                1,
+                1,
+                1,
+                on_change=refresh_duration_summary,
+                register_normalizer=stepper_normalizers.append,
+            )
         refresh_duration_summary()
 
+        editor_list_title = (
+            f"{editing_template.section_label}s" if uses_sections else "Exercises"
+        )
         ctk.CTkLabel(
             container,
-            text="Exercises",
+            text=editor_list_title,
             text_color=COLOR_TEXT,
             font=ctk.CTkFont(size=16, weight="bold"),
             anchor="w",
@@ -807,7 +1088,19 @@ class RailFitnessTimerApp(ctk.CTk):
         )
         exercise_frame.pack(fill="x")
 
+        section_frame = ctk.CTkFrame(
+            container,
+            fg_color=COLOR_SURFACE,
+            corner_radius=18,
+            border_width=1,
+            border_color=COLOR_BORDER,
+        )
+        if uses_sections:
+            exercise_frame.pack_forget()
+            section_frame.pack(fill="x")
+
         def move_exercise(index: int, direction: int) -> None:
+            sync_exercise_names()
             new_index = index + direction
             if new_index < 0 or new_index >= len(exercise_items):
                 return
@@ -815,25 +1108,75 @@ class RailFitnessTimerApp(ctk.CTk):
                 exercise_items[new_index],
                 exercise_items[index],
             )
-            exercise_name_vars[index], exercise_name_vars[new_index] = (
-                exercise_name_vars[new_index],
-                exercise_name_vars[index],
+            exercise_names[index], exercise_names[new_index] = (
+                exercise_names[new_index],
+                exercise_names[index],
             )
             render_exercise_rows()
 
         def delete_exercise(index: int) -> None:
+            sync_exercise_names()
             del exercise_items[index]
-            del exercise_name_vars[index]
+            del exercise_names[index]
             render_exercise_rows()
             refresh_duration_summary()
 
         def add_exercise() -> None:
+            sync_exercise_names()
             exercise_items.append(Exercise("New exercise"))
-            exercise_name_vars.append(ctk.StringVar(value="New exercise"))
+            exercise_names.append("New exercise")
             render_exercise_rows()
             refresh_duration_summary()
 
+        def add_section() -> None:
+            sync_section_state()
+            max_sections = (
+                15 if training_type_var.get() == TrainingType.CIRCUIT.value else 10
+            )
+            if len(section_states) >= max_sections:
+                return
+            section_states.append(
+                {
+                    "name": f"{editing_template.section_label} {len(section_states) + 1}",
+                    "work_seconds": work_var.get(),
+                    "rounds": 3,
+                    "rest_between_exercises_seconds": 10,
+                    "rest_between_rounds_seconds": 10,
+                    "rest_after_section_seconds": 60,
+                    "exercises": ["New exercise"],
+                }
+            )
+            render_section_rows()
+            refresh_duration_summary()
+
+        def delete_section(section_index: int) -> None:
+            sync_section_state()
+            if len(section_states) <= 1:
+                return
+            del section_states[section_index]
+            render_section_rows()
+            refresh_duration_summary()
+
+        def add_section_exercise(section_index: int) -> None:
+            sync_section_state()
+            raw_exercises = section_states[section_index]["exercises"]
+            if not isinstance(raw_exercises, list) or len(raw_exercises) >= 10:
+                return
+            raw_exercises.append("New exercise")
+            render_section_rows()
+            refresh_duration_summary()
+
+        def delete_section_exercise(section_index: int, exercise_index: int) -> None:
+            sync_section_state()
+            raw_exercises = section_states[section_index]["exercises"]
+            if not isinstance(raw_exercises, list) or len(raw_exercises) <= 1:
+                return
+            del raw_exercises[exercise_index]
+            render_section_rows()
+            refresh_duration_summary()
+
         def render_exercise_rows() -> None:
+            exercise_entries.clear()
             for child in exercise_frame.winfo_children():
                 child.destroy()
 
@@ -852,7 +1195,6 @@ class RailFitnessTimerApp(ctk.CTk):
 
                 exercise_entry = ctk.CTkEntry(
                     row,
-                    textvariable=exercise_name_vars[index],
                     text_color=COLOR_TEXT,
                     fg_color=COLOR_SURFACE_RAISED,
                     border_color=COLOR_BORDER,
@@ -861,7 +1203,9 @@ class RailFitnessTimerApp(ctk.CTk):
                     height=36,
                     font=ctk.CTkFont(size=14),
                 )
+                exercise_entry.insert(0, exercise_names[index])
                 exercise_entry.pack(side="left", fill="x", expand=True)
+                exercise_entries.append(exercise_entry)
 
                 controls = ctk.CTkFrame(row, fg_color="transparent")
                 controls.pack(side="right")
@@ -886,7 +1230,263 @@ class RailFitnessTimerApp(ctk.CTk):
                     width=58,
                 )
 
-        render_exercise_rows()
+        def render_section_rows() -> None:
+            section_name_entries.clear()
+            section_exercise_entries.clear()
+            for child in section_frame.winfo_children():
+                child.destroy()
+
+            for section_index, section_state in enumerate(section_states):
+                section_card = ctk.CTkFrame(
+                    section_frame,
+                    fg_color="transparent",
+                    border_width=1,
+                    border_color=COLOR_BORDER,
+                    corner_radius=14,
+                )
+                section_card.pack(fill="x", padx=10, pady=8)
+
+                header = ctk.CTkFrame(section_card, fg_color="transparent")
+                header.pack(fill="x", padx=10, pady=(10, 6))
+
+                section_entry = ctk.CTkEntry(
+                    header,
+                    text_color=COLOR_TEXT,
+                    fg_color=COLOR_SURFACE_RAISED,
+                    border_color=COLOR_BORDER,
+                    border_width=1,
+                    corner_radius=12,
+                    height=38,
+                    font=ctk.CTkFont(size=14, weight="bold"),
+                )
+                section_entry.insert(0, str(section_state["name"]))
+                section_entry.pack(side="left", fill="x", expand=True)
+                section_name_entries.append(section_entry)
+
+                self._exercise_control_button(
+                    header,
+                    "Delete",
+                    lambda item_index=section_index: delete_section(item_index),
+                    text_color=COLOR_DANGER,
+                    width=58,
+                    is_disabled=len(section_states) <= 1,
+                )
+
+                field_grid = ctk.CTkFrame(section_card, fg_color="transparent")
+                field_grid.pack(fill="x", padx=5, pady=(2, 6))
+                field_grid.grid_columnconfigure((0, 1), weight=1, uniform="section")
+
+                section_work_var = ctk.IntVar(value=int(section_state["work_seconds"]))
+                section_rounds_var = ctk.IntVar(value=int(section_state["rounds"]))
+                exercise_rest_var = ctk.IntVar(
+                    value=int(section_state["rest_between_exercises_seconds"])
+                )
+                round_rest_section_var = ctk.IntVar(
+                    value=int(section_state["rest_between_rounds_seconds"])
+                )
+
+                def sync_numeric(
+                    state: dict[str, object],
+                    work_variable: ctk.IntVar = section_work_var,
+                    rounds_variable: ctk.IntVar = section_rounds_var,
+                    exercise_rest_variable: ctk.IntVar = exercise_rest_var,
+                    round_rest_variable: ctk.IntVar = round_rest_section_var,
+                ) -> None:
+                    state["work_seconds"] = work_variable.get()
+                    state["rounds"] = rounds_variable.get()
+                    state["rest_between_exercises_seconds"] = (
+                        exercise_rest_variable.get()
+                    )
+                    state["rest_between_rounds_seconds"] = round_rest_variable.get()
+                    refresh_duration_summary()
+
+                self._stepper_control(
+                    field_grid,
+                    "Work",
+                    section_work_var,
+                    "sec",
+                    1,
+                    0,
+                    0,
+                    on_change=lambda state=section_state, handler=sync_numeric: handler(
+                        state
+                    ),
+                    register_normalizer=stepper_normalizers.append,
+                )
+                self._stepper_control(
+                    field_grid,
+                    "Rounds",
+                    section_rounds_var,
+                    "",
+                    1,
+                    0,
+                    1,
+                    on_change=lambda state=section_state, handler=sync_numeric: handler(
+                        state
+                    ),
+                    register_normalizer=stepper_normalizers.append,
+                )
+                self._stepper_control(
+                    field_grid,
+                    "Exercise rest",
+                    exercise_rest_var,
+                    "sec",
+                    1,
+                    1,
+                    0,
+                    on_change=lambda state=section_state, handler=sync_numeric: handler(
+                        state
+                    ),
+                    register_normalizer=stepper_normalizers.append,
+                )
+                self._stepper_control(
+                    field_grid,
+                    "Round rest",
+                    round_rest_section_var,
+                    "sec",
+                    1,
+                    1,
+                    1,
+                    on_change=lambda state=section_state, handler=sync_numeric: handler(
+                        state
+                    ),
+                    register_normalizer=stepper_normalizers.append,
+                )
+
+                ctk.CTkLabel(
+                    section_card,
+                    text="Exercises",
+                    text_color=COLOR_MUTED,
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    anchor="w",
+                ).pack(fill="x", padx=12, pady=(4, 2))
+
+                raw_exercises = section_state["exercises"]
+                exercise_names_for_section = (
+                    raw_exercises if isinstance(raw_exercises, list) else []
+                )
+                exercise_entry_group: list[ctk.CTkEntry] = []
+                for exercise_index, exercise_name in enumerate(
+                    exercise_names_for_section
+                ):
+                    row = ctk.CTkFrame(section_card, fg_color="transparent")
+                    row.pack(fill="x", padx=12, pady=4)
+                    exercise_entry = ctk.CTkEntry(
+                        row,
+                        text_color=COLOR_TEXT,
+                        fg_color=COLOR_SURFACE_RAISED,
+                        border_color=COLOR_BORDER,
+                        border_width=1,
+                        corner_radius=12,
+                        height=34,
+                        font=ctk.CTkFont(size=13),
+                    )
+                    exercise_entry.insert(0, str(exercise_name))
+                    exercise_entry.pack(side="left", fill="x", expand=True)
+                    exercise_entry_group.append(exercise_entry)
+                    self._exercise_control_button(
+                        row,
+                        "Delete",
+                        lambda section_item=section_index, exercise_item=exercise_index: (
+                            delete_section_exercise(section_item, exercise_item)
+                        ),
+                        text_color=COLOR_DANGER,
+                        width=58,
+                        is_disabled=len(exercise_names_for_section) <= 1,
+                    )
+
+                section_exercise_entries.append(exercise_entry_group)
+                ctk.CTkButton(
+                    section_card,
+                    text="Add exercise",
+                    height=38,
+                    corner_radius=14,
+                    fg_color=COLOR_SURFACE_RAISED,
+                    hover_color=COLOR_PRIMARY,
+                    border_width=1,
+                    border_color=COLOR_BORDER,
+                    text_color=COLOR_TEXT,
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                    command=lambda item_index=section_index: add_section_exercise(
+                        item_index
+                    ),
+                ).pack(fill="x", padx=12, pady=(6, 12))
+
+                if section_index < len(section_states) - 1:
+                    next_section_name = str(section_states[section_index + 1]["name"])
+                    rest_bridge = ctk.CTkFrame(
+                        section_frame,
+                        fg_color=COLOR_SURFACE_REST,
+                        border_width=1,
+                        border_color=COLOR_BORDER,
+                        corner_radius=14,
+                    )
+                    rest_bridge.pack(fill="x", padx=10, pady=(0, 4))
+
+                    ctk.CTkLabel(
+                        rest_bridge,
+                        text=(
+                            f"{editing_template.section_label} rest "
+                            f"before {next_section_name}"
+                        ),
+                        text_color=COLOR_MUTED,
+                        font=ctk.CTkFont(size=12, weight="bold"),
+                        anchor="w",
+                    ).pack(fill="x", padx=12, pady=(10, 0))
+
+                    section_rest_var = ctk.IntVar(
+                        value=int(section_state["rest_after_section_seconds"])
+                    )
+
+                    def sync_section_rest(
+                        state: dict[str, object],
+                        rest_variable: ctk.IntVar = section_rest_var,
+                    ) -> None:
+                        state["rest_after_section_seconds"] = rest_variable.get()
+                        refresh_duration_summary()
+
+                    rest_field = ctk.CTkFrame(rest_bridge, fg_color="transparent")
+                    rest_field.pack(fill="x", padx=7, pady=(2, 8))
+                    rest_field.grid_columnconfigure(0, weight=1)
+                    self._stepper_control(
+                        rest_field,
+                        f"{editing_template.section_label} rest",
+                        section_rest_var,
+                        "sec",
+                        1,
+                        0,
+                        0,
+                        on_change=lambda state=section_state, handler=sync_section_rest: (
+                            handler(state)
+                        ),
+                        register_normalizer=stepper_normalizers.append,
+                    )
+
+        if uses_sections:
+            render_section_rows()
+        else:
+            render_exercise_rows()
+
+        def save_current_template() -> None:
+            for normalize_stepper in stepper_normalizers:
+                normalize_stepper()
+            self._save_template(template, build_edited_template(), is_duplicate)
+
+        ctk.CTkButton(
+            container,
+            text=f"Add {editing_template.section_label}"
+            if uses_sections
+            else "Add exercise",
+            height=48,
+            corner_radius=16,
+            fg_color=COLOR_SURFACE,
+            hover_color=COLOR_SURFACE_RAISED,
+            border_width=1,
+            border_color=COLOR_BORDER,
+            text_color=COLOR_TEXT,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=add_section if uses_sections else add_exercise,
+        ).pack(fill="x", pady=(18, 10))
 
         ctk.CTkButton(
             container,
@@ -897,23 +1497,7 @@ class RailFitnessTimerApp(ctk.CTk):
             hover_color="#65E6A4",
             text_color="#08130D",
             font=ctk.CTkFont(size=15, weight="bold"),
-            command=lambda: self._save_template(
-                template, build_edited_template(), is_duplicate
-            ),
-        ).pack(fill="x", pady=(18, 10))
-
-        ctk.CTkButton(
-            container,
-            text="Add exercise",
-            height=48,
-            corner_radius=16,
-            fg_color=COLOR_SURFACE,
-            hover_color=COLOR_SURFACE_RAISED,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            text_color=COLOR_TEXT,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            command=add_exercise,
+            command=save_current_template,
         ).pack(fill="x", pady=(0, 10))
 
     def _exercise_control_button(
@@ -950,10 +1534,10 @@ class RailFitnessTimerApp(ctk.CTk):
         ).pack(fill="x", pady=(8, 6))
 
     def _entry_field(
-        self, parent: ctk.CTkFrame, label: str, variable: ctk.StringVar
-    ) -> None:
+        self, parent: ctk.CTkFrame, label: str, initial_value: str
+    ) -> ctk.CTkEntry:
         self._field_label(parent, label)
-        ctk.CTkEntry(
+        entry = ctk.CTkEntry(
             parent,
             height=46,
             fg_color=COLOR_SURFACE,
@@ -962,8 +1546,17 @@ class RailFitnessTimerApp(ctk.CTk):
             border_color=COLOR_BORDER,
             text_color=COLOR_TEXT,
             font=ctk.CTkFont(size=14),
-            textvariable=variable,
-        ).pack(fill="x")
+        )
+        entry.insert(0, initial_value)
+        entry.pack(fill="x")
+        return entry
+
+    @staticmethod
+    def _widget_exists(widget: ctk.CTkBaseClass) -> bool:
+        try:
+            return bool(widget.winfo_exists())
+        except TclError:
+            return False
 
     def _option_field(
         self,
@@ -999,6 +1592,7 @@ class RailFitnessTimerApp(ctk.CTk):
         row: int,
         column: int,
         on_change: Callable[[], None] | None = None,
+        register_normalizer: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         field = ctk.CTkFrame(parent, fg_color="transparent")
         field.grid(row=row, column=column, sticky="ew", padx=5, pady=7)
@@ -1018,21 +1612,68 @@ class RailFitnessTimerApp(ctk.CTk):
             border_color=COLOR_BORDER,
         )
         stepper.pack(fill="x")
-        value_label = ctk.CTkLabel(
+        repeat_after_id: str | None = None
+
+        value_entry = ctk.CTkEntry(
             stepper,
-            text=self._format_stepper_value(variable.get(), unit),
             text_color=COLOR_TEXT,
+            fg_color=COLOR_SURFACE,
+            border_width=0,
+            justify="center",
+            width=56,
             font=ctk.CTkFont(size=13, weight="bold"),
         )
+        value_entry.insert(0, str(variable.get()))
+
+        def set_entry_value(value: int) -> None:
+            if not self._widget_exists(value_entry):
+                return
+            value_entry.delete(0, "end")
+            value_entry.insert(0, str(value))
+
+        def normalize_input() -> None:
+            if not self._widget_exists(value_entry):
+                return
+            minimum = 1 if label == "Rounds" else 0
+            try:
+                entered_value = int(value_entry.get())
+            except ValueError:
+                entered_value = variable.get()
+
+            variable.set(max(entered_value, minimum))
+            set_entry_value(variable.get())
+            if on_change is not None:
+                on_change()
+
+        if register_normalizer is not None:
+            register_normalizer(normalize_input)
 
         def change_value(delta: int) -> None:
             minimum = 1 if label == "Rounds" else 0
             variable.set(max(variable.get() + delta, minimum))
-            value_label.configure(text=self._format_stepper_value(variable.get(), unit))
+            set_entry_value(variable.get())
             if on_change is not None:
                 on_change()
 
-        ctk.CTkButton(
+        def stop_repeat() -> None:
+            nonlocal repeat_after_id
+            if repeat_after_id is not None:
+                self.after_cancel(repeat_after_id)
+                repeat_after_id = None
+
+        def start_repeat(delta: int) -> None:
+            nonlocal repeat_after_id
+            stop_repeat()
+            change_value(delta)
+
+            def repeat() -> None:
+                nonlocal repeat_after_id
+                change_value(delta)
+                repeat_after_id = self.after(90, repeat)
+
+            repeat_after_id = self.after(350, repeat)
+
+        minus_button = ctk.CTkButton(
             stepper,
             text="-",
             width=36,
@@ -1041,10 +1682,25 @@ class RailFitnessTimerApp(ctk.CTk):
             hover_color=COLOR_PRIMARY,
             text_color=COLOR_TEXT,
             font=ctk.CTkFont(size=18, weight="bold"),
-            command=lambda: change_value(-step),
-        ).pack(side="left")
-        value_label.pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(
+        )
+        minus_button.pack(side="left")
+        minus_button.bind("<ButtonPress-1>", lambda _event: start_repeat(-step))
+        minus_button.bind("<ButtonRelease-1>", lambda _event: stop_repeat())
+        minus_button.bind("<Leave>", lambda _event: stop_repeat())
+
+        value_entry.pack(side="left", fill="x", expand=True)
+        value_entry.bind("<Return>", lambda _event: normalize_input())
+        value_entry.bind("<FocusOut>", lambda _event: normalize_input())
+
+        if unit:
+            ctk.CTkLabel(
+                stepper,
+                text=unit,
+                text_color=COLOR_MUTED,
+                font=ctk.CTkFont(size=11, weight="bold"),
+            ).pack(side="left", padx=(0, 6))
+
+        plus_button = ctk.CTkButton(
             stepper,
             text="+",
             width=36,
@@ -1053,46 +1709,195 @@ class RailFitnessTimerApp(ctk.CTk):
             hover_color=COLOR_PRIMARY,
             text_color=COLOR_TEXT,
             font=ctk.CTkFont(size=18, weight="bold"),
-            command=lambda: change_value(step),
-        ).pack(side="left")
+        )
+        plus_button.pack(side="left")
+        plus_button.bind("<ButtonPress-1>", lambda _event: start_repeat(step))
+        plus_button.bind("<ButtonRelease-1>", lambda _event: stop_repeat())
+        plus_button.bind("<Leave>", lambda _event: stop_repeat())
 
     @staticmethod
     def _format_stepper_value(value: int, unit: str) -> str:
         return f"{value} {unit}".strip()
 
-    def show_timer_placeholder(self, template: WorkoutTemplate) -> None:
-        screen = self.make_screen()
-        container = ctk.CTkFrame(screen, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=20, pady=18)
-        self._render_top_bar(
-            container, back_command=lambda: self.show_details(template)
-        )
+    def show_workout_results(
+        self, template: WorkoutTemplate, finished_early: bool = False
+    ) -> None:
+        render_workout_results(self, template, finished_early)
 
-        ctk.CTkLabel(
-            container,
-            text="WORK",
-            text_color=COLOR_PRIMARY,
-            font=ctk.CTkFont(size=24, weight="bold"),
-        ).pack(pady=(80, 8))
-        ctk.CTkLabel(
-            container,
-            text=template.exercises[0].name if template.exercises else template.name,
+    def show_active_timer(self, template: WorkoutTemplate) -> None:
+        render_active_timer(self, template)
+
+    def show_sound_settings(self) -> None:
+        render_sound_settings(self)
+
+    def _schedule_timer_tick(self, render: Callable[[], None]) -> None:
+        if (
+            self.timer_running
+            and self.active_timer is not None
+            and not self.active_timer.is_complete
+        ):
+            self.timer_after_id = self.after(1000, lambda: self._timer_tick(render))
+
+    def _timer_tick(self, render: Callable[[], None]) -> None:
+        if self.active_timer is not None and self.timer_running:
+            snapshot = self.active_timer.tick()
+            self._play_sound_cues(snapshot)
+            render()
+        self._schedule_timer_tick(render)
+
+    def _skip_timer_segment(self) -> None:
+        if self.active_timer is not None:
+            snapshot = self.active_timer.skip()
+            self.played_sound_cues.clear()
+            self._play_sound_cues(snapshot)
+            if self.timer_render_callback is not None:
+                self.timer_render_callback()
+
+    def _reset_active_timer(self) -> None:
+        if self.active_timer is not None:
+            self.active_timer.reset()
+            self.timer_running = False
+            self.played_sound_cues.clear()
+            if self.timer_render_callback is not None:
+                self.timer_render_callback()
+
+    def _play_sound_cues(self, snapshot: TimerSnapshot) -> None:
+        for cue in sound_cues_for_snapshot(snapshot):
+            cue_key = (snapshot.segment_index, snapshot.seconds_remaining, cue.value)
+            if cue_key in self.played_sound_cues:
+                continue
+
+            self.played_sound_cues.add(cue_key)
+            voice_message = voice_message_for_sound_cue(cue)
+            if voice_message is not None:
+                self._speak_native_message(
+                    voice_message, bell_pattern_for_sound_cue(cue)
+                )
+                continue
+
+            native_sound_sequence = native_sound_sequence_for_sound_cue(cue)
+            if native_sound_sequence:
+                self._play_native_sound_sequence(
+                    native_sound_sequence, bell_pattern_for_sound_cue(cue)
+                )
+                continue
+
+            native_sound_name = native_sound_name_for_sound_cue(cue)
+            if native_sound_name is not None:
+                self._play_native_sound(
+                    native_sound_name, bell_pattern_for_sound_cue(cue)
+                )
+            else:
+                self._play_bell_pattern(bell_pattern_for_sound_cue(cue))
+
+    def _speak_native_message(
+        self, message: str, fallback_pattern_delays_ms: tuple[int, ...]
+    ) -> None:
+        voice_path = self.voice_message_paths.get(message)
+        if sys.platform == "darwin" and voice_path is not None and voice_path.exists():
+            try:
+                subprocess.Popen(("afplay", "-v", NATIVE_SOUND_VOLUME, str(voice_path)))
+                return
+            except OSError:
+                pass
+
+        self._play_bell_pattern(fallback_pattern_delays_ms)
+
+    def _prepare_voice_messages(self) -> None:
+        if sys.platform != "darwin":
+            return
+
+        voice_dir = Path(tempfile.gettempdir()) / "rails_fitness_timer_voice"
+        try:
+            voice_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+
+        for cue in VOICE_CUES_TO_PREPARE:
+            message = voice_message_for_sound_cue(cue)
+            if message is None:
+                continue
+
+            voice_path = voice_dir / f"{cue.value}.aiff"
+            if not voice_path.exists():
+                try:
+                    subprocess.run(
+                        ("say", "-o", str(voice_path), message),
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError, subprocess.SubprocessError:
+                    continue
+
+            if voice_path.exists():
+                self.voice_message_paths[message] = voice_path
+
+    def _play_native_sound_sequence(
+        self,
+        sound_sequence: tuple[tuple[str, int], ...],
+        fallback_pattern_delays_ms: tuple[int, ...],
+    ) -> None:
+        if sys.platform != "darwin":
+            self._play_bell_pattern(fallback_pattern_delays_ms)
+            return
+
+        played_any_sound = False
+        for sound_name, delay_ms in sound_sequence:
+            sound_path = Path(f"/System/Library/Sounds/{sound_name}.aiff")
+            if not sound_path.exists():
+                continue
+
+            self.after(
+                delay_ms,
+                lambda path=sound_path: subprocess.Popen(
+                    ("afplay", "-v", NATIVE_SOUND_VOLUME, str(path))
+                ),
+            )
+            played_any_sound = True
+
+        if not played_any_sound:
+            self._play_bell_pattern(fallback_pattern_delays_ms)
+
+    def _play_bell_pattern(self, pattern_delays_ms: tuple[int, ...]) -> None:
+        for delay_ms in pattern_delays_ms:
+            self.after(delay_ms, self.bell)
+
+    def _play_native_sound(
+        self, sound_name: str, fallback_pattern_delays_ms: tuple[int, ...]
+    ) -> None:
+        if sys.platform == "darwin":
+            sound_path = Path(f"/System/Library/Sounds/{sound_name}.aiff")
+            if sound_path.exists():
+                try:
+                    subprocess.Popen(
+                        ("afplay", "-v", NATIVE_SOUND_VOLUME, str(sound_path))
+                    )
+                    return
+                except OSError:
+                    pass
+
+        self._play_bell_pattern(fallback_pattern_delays_ms)
+
+    def _timer_action_button(
+        self,
+        parent: ctk.CTkFrame,
+        text: str,
+        command: Callable[[], None],
+        column: int,
+    ) -> None:
+        ctk.CTkButton(
+            parent,
+            text=text,
+            height=44,
+            fg_color=COLOR_SURFACE,
+            hover_color=COLOR_SURFACE_RAISED,
+            border_width=1,
+            border_color=COLOR_BORDER,
             text_color=COLOR_TEXT,
-            font=ctk.CTkFont(size=20, weight="bold"),
-        ).pack()
-        ctk.CTkLabel(
-            container,
-            text="00:40",
-            text_color=COLOR_TEXT,
-            font=ctk.CTkFont(size=78, weight="bold"),
-        ).pack(pady=(26, 14))
-        ctk.CTkLabel(
-            container,
-            text="Timer logic comes next. This screen locks the visual direction.",
-            text_color=COLOR_MUTED,
-            font=ctk.CTkFont(size=13),
-            wraplength=320,
-        ).pack()
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=command,
+        ).grid(row=0, column=column, sticky="ew", padx=4)
 
 
 def main() -> None:
