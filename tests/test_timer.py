@@ -1,13 +1,30 @@
 import unittest
 
+from rails_fitness_timer.sound_settings import (
+    SOUND_EVENT_SETTINGS,
+    SOUND_TIMING,
+    VOICE_CUES_TO_PREPARE,
+    SoundMode,
+    update_native_sound_for_cue,
+    update_sound_enabled,
+    update_sound_event_settings,
+)
 from rails_fitness_timer.templates import (
     DEFAULT_TEMPLATES,
     Exercise,
     TrainingCategory,
     TrainingType,
+    WorkoutSection,
     WorkoutTemplate,
+    WorkoutTimeSettings,
     format_duration,
 )
+from rails_fitness_timer.templates.cardio import TEMPLATES as CARDIO_TEMPLATES
+from rails_fitness_timer.templates.mixed import TEMPLATES as MIXED_TEMPLATES
+from rails_fitness_timer.templates.recovery import TEMPLATES as RECOVERY_TEMPLATES
+from rails_fitness_timer.templates.skill import TEMPLATES as SKILL_TEMPLATES
+from rails_fitness_timer.templates.strength import TEMPLATES as STRENGTH_TEMPLATES
+from rails_fitness_timer.time_settings import HIIT_LINEAR_TIME_SETTINGS
 from rails_fitness_timer.timer import (
     ActiveTimer,
     SoundCue,
@@ -20,14 +37,24 @@ from rails_fitness_timer.timer import (
     format_clock,
     native_sound_name_for_sound_cue,
     native_sound_sequence_for_sound_cue,
+    sound_cue_enabled,
     sound_cues_for_snapshot,
+    sound_event_settings_for_cue,
     voice_message_for_sound_cue,
 )
+from rails_fitness_timer.ui.screens.active_timer import render_active_timer
+from rails_fitness_timer.ui.screens.sound_settings import (
+    SELECTABLE_NATIVE_SOUNDS,
+    SOUND_SETTING_EVENTS,
+    render_sound_settings,
+)
+from rails_fitness_timer.ui.screens.workout_results import render_workout_results
+from rails_fitness_timer.ui.theme import PHASE_COLORS
 
 
 class DefaultTemplateTest(unittest.TestCase):
-    def test_first_prototype_contains_six_training_templates(self) -> None:
-        self.assertEqual(len(DEFAULT_TEMPLATES), 6)
+    def test_first_prototype_contains_seven_training_templates(self) -> None:
+        self.assertEqual(len(DEFAULT_TEMPLATES), 7)
 
     def test_first_prototype_contains_expected_training_types(self) -> None:
         training_types = {template.training_type for template in DEFAULT_TEMPLATES}
@@ -36,6 +63,7 @@ class DefaultTemplateTest(unittest.TestCase):
             training_types,
             {
                 TrainingType.HIIT,
+                TrainingType.CLASSIC_INTERVAL,
                 TrainingType.CIRCUIT,
                 TrainingType.TABATA,
                 TrainingType.EMOM,
@@ -55,7 +83,10 @@ class DefaultTemplateTest(unittest.TestCase):
             template.name: template.category for template in DEFAULT_TEMPLATES
         }
 
-        self.assertEqual(categories["Classic HIIT"], TrainingCategory.CARDIO)
+        self.assertEqual(
+            categories["Classical Interval Training"], TrainingCategory.CARDIO
+        )
+        self.assertEqual(categories["HIIT Linear"], TrainingCategory.CARDIO)
         self.assertEqual(categories["Full-body Circuit"], TrainingCategory.STRENGTH)
         self.assertEqual(categories["Tabata Block"], TrainingCategory.CARDIO)
         self.assertEqual(categories["12-minute EMOM"], TrainingCategory.MIXED)
@@ -63,20 +94,72 @@ class DefaultTemplateTest(unittest.TestCase):
         self.assertEqual(categories["Mobility Reset"], TrainingCategory.RECOVERY)
 
     def test_templates_expose_display_ready_key_parameters(self) -> None:
-        classic_hiit = DEFAULT_TEMPLATES[0]
+        classic_hiit = next(
+            template for template in DEFAULT_TEMPLATES if template.name == "HIIT Linear"
+        )
 
         self.assertIn("40/20", classic_hiit.key_parameters)
-        self.assertIn("5 exercises", classic_hiit.key_parameters)
+        self.assertIn("8 exercises", classic_hiit.key_parameters)
+        self.assertIn("2 lines", classic_hiit.key_parameters)
         self.assertIn("4 rounds", classic_hiit.key_parameters)
+
+    def test_classical_interval_template_is_not_section_based(self) -> None:
+        classic_interval = next(
+            template
+            for template in DEFAULT_TEMPLATES
+            if template.name == "Classical Interval Training"
+        )
+
+        self.assertEqual(classic_interval.training_type, TrainingType.CLASSIC_INTERVAL)
+        self.assertEqual(classic_interval.sections, ())
+
+    def test_default_templates_are_grouped_by_category_modules(self) -> None:
+        grouped_templates = (
+            *CARDIO_TEMPLATES,
+            *STRENGTH_TEMPLATES,
+            *MIXED_TEMPLATES,
+            *SKILL_TEMPLATES,
+            *RECOVERY_TEMPLATES,
+        )
+
+        self.assertEqual(DEFAULT_TEMPLATES, grouped_templates)
+
+    def test_templates_import_dedicated_time_settings(self) -> None:
+        hiit_linear = next(
+            template for template in DEFAULT_TEMPLATES if template.name == "HIIT Linear"
+        )
+
+        self.assertIs(hiit_linear.time_settings, HIIT_LINEAR_TIME_SETTINGS)
+        self.assertEqual(hiit_linear.work_seconds, 40)
+        self.assertEqual(hiit_linear.rest_seconds, 20)
 
     def test_format_duration_uses_minutes_when_exact(self) -> None:
         self.assertEqual(format_duration(300), "5 min")
         self.assertEqual(format_duration(95), "1:35")
 
 
+class UIStructureTest(unittest.TestCase):
+    def test_active_timer_and_results_screens_are_extracted(self) -> None:
+        self.assertTrue(callable(render_active_timer))
+        self.assertTrue(callable(render_sound_settings))
+        self.assertTrue(callable(render_workout_results))
+        self.assertEqual(PHASE_COLORS[TimerPhase.WORK], "#39D98A")
+
+    def test_sound_settings_screen_exposes_main_sound_events(self) -> None:
+        configured_cues = {cue for cue, _title, _subtitle in SOUND_SETTING_EVENTS}
+
+        self.assertGreaterEqual(len(SELECTABLE_NATIVE_SOUNDS), 5)
+        self.assertEqual(len(SOUND_SETTING_EVENTS), 9)
+        self.assertIn(SoundCue.FINAL_COUNTDOWN, configured_cues)
+        self.assertIn(SoundCue.WORK_MIDPOINT, configured_cues)
+        self.assertIn(SoundCue.WORKOUT_COMPLETE, configured_cues)
+
+
 class TimerTimelineTest(unittest.TestCase):
     def test_hiit_template_builds_expected_workout_segments(self) -> None:
-        classic_hiit = DEFAULT_TEMPLATES[0]
+        classic_hiit = next(
+            template for template in DEFAULT_TEMPLATES if template.name == "HIIT Linear"
+        )
         segments = build_timer_segments(classic_hiit)
 
         self.assertEqual(segments[0].phase, TimerPhase.PREPARE)
@@ -86,15 +169,20 @@ class TimerTimelineTest(unittest.TestCase):
         self.assertNotIn(TimerPhase.COOLDOWN, {segment.phase for segment in segments})
         self.assertEqual(
             sum(segment.phase == TimerPhase.WORK for segment in segments),
-            classic_hiit.exercise_count * classic_hiit.rounds,
+            sum(
+                section.exercise_count * section.rounds
+                for section in classic_hiit.sections
+            ),
         )
         self.assertEqual(
             sum(segment.phase == TimerPhase.ROUND_REST for segment in segments),
-            classic_hiit.rounds - 1,
+            sum(max(section.rounds - 1, 0) for section in classic_hiit.sections),
         )
 
     def test_active_duration_matches_generated_timer_segments(self) -> None:
-        classic_hiit = DEFAULT_TEMPLATES[0]
+        classic_hiit = next(
+            template for template in DEFAULT_TEMPLATES if template.name == "HIIT Linear"
+        )
         segments = build_timer_segments(classic_hiit)
 
         self.assertEqual(
@@ -106,16 +194,84 @@ class TimerTimelineTest(unittest.TestCase):
             classic_hiit.estimated_duration_seconds,
         )
 
+    def test_circuit_sections_build_station_rest_segments(self) -> None:
+        template = WorkoutTemplate(
+            name="Station test",
+            category=TrainingCategory.STRENGTH,
+            training_type=TrainingType.CIRCUIT,
+            purpose="Test",
+            time_settings=WorkoutTimeSettings(work_seconds=20),
+            sections=(
+                WorkoutSection(
+                    name="Station 1",
+                    rounds=2,
+                    rest_between_exercises_seconds=5,
+                    rest_between_rounds_seconds=10,
+                    rest_after_section_seconds=60,
+                    exercises=(Exercise("Squat"), Exercise("Push-up")),
+                ),
+                WorkoutSection(
+                    name="Station 2",
+                    rounds=1,
+                    rest_between_exercises_seconds=5,
+                    rest_between_rounds_seconds=10,
+                    exercises=(Exercise("Lunge"), Exercise("Plank")),
+                ),
+            ),
+        )
+
+        segments = build_timer_segments(template)
+
+        self.assertEqual(
+            sum(segment.phase == TimerPhase.WORK for segment in segments),
+            6,
+        )
+        self.assertEqual(
+            [
+                segment.duration_seconds
+                for segment in segments
+                if segment.phase == TimerPhase.SECTION_REST
+            ],
+            [60],
+        )
+        self.assertEqual(active_duration_seconds(template), 215)
+
+    def test_section_segments_expose_section_context(self) -> None:
+        template = WorkoutTemplate(
+            name="Line test",
+            category=TrainingCategory.CARDIO,
+            training_type=TrainingType.HIIT,
+            purpose="Test",
+            time_settings=WorkoutTimeSettings(work_seconds=15),
+            sections=(
+                WorkoutSection(
+                    name="Line 1",
+                    rounds=1,
+                    exercises=(Exercise("Burpee"), Exercise("Sprint")),
+                ),
+            ),
+        )
+
+        timer = ActiveTimer(template)
+        snapshot = timer.skip()
+
+        self.assertEqual(snapshot.section_name, "Line 1")
+        self.assertEqual(snapshot.section_index, 1)
+        self.assertEqual(snapshot.total_sections, 1)
+        self.assertEqual(snapshot.total_exercises, 2)
+
     def test_round_rest_segment_uses_template_value(self) -> None:
         template = WorkoutTemplate(
             name="Custom rest",
             category=TrainingCategory.STRENGTH,
             training_type=TrainingType.CIRCUIT,
             purpose="Test",
-            work_seconds=1,
-            rest_seconds=1,
-            rounds=2,
-            rest_between_rounds_seconds=17,
+            time_settings=WorkoutTimeSettings(
+                work_seconds=1,
+                rest_seconds=1,
+                rounds=2,
+                rest_between_rounds_seconds=17,
+            ),
             exercises=(Exercise("Squat"),),
         )
 
@@ -134,9 +290,11 @@ class TimerTimelineTest(unittest.TestCase):
             category=TrainingCategory.CARDIO,
             training_type=TrainingType.HIIT,
             purpose="Test",
-            work_seconds=1,
-            rest_seconds=1,
-            rounds=1,
+            time_settings=WorkoutTimeSettings(
+                work_seconds=1,
+                rest_seconds=1,
+                rounds=1,
+            ),
             exercises=(Exercise("Squat"), Exercise("Push-up")),
         )
 
@@ -201,11 +359,26 @@ class TimerTimelineTest(unittest.TestCase):
 
         self.assertEqual(sound_cues_for_snapshot(snapshot), ())
 
-    def test_last_three_seconds_have_sound_cues(self) -> None:
+    def test_work_last_three_seconds_have_final_countdown_sound_cues(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=3,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+
+        self.assertIn(SoundCue.FINAL_COUNTDOWN, sound_cues_for_snapshot(snapshot))
+
+    def test_rest_last_five_seconds_have_rest_countdown_sound_cues(self) -> None:
         snapshot = TimerSnapshot(
             phase=TimerPhase.REST,
             title="Rest",
-            seconds_remaining=3,
+            seconds_remaining=5,
             round_number=1,
             total_rounds=1,
             segment_index=2,
@@ -214,7 +387,7 @@ class TimerTimelineTest(unittest.TestCase):
             next_title="Push-up",
         )
 
-        self.assertIn(SoundCue.FINAL_COUNTDOWN, sound_cues_for_snapshot(snapshot))
+        self.assertEqual(sound_cues_for_snapshot(snapshot), (SoundCue.REST_COUNTDOWN,))
 
     def test_work_midpoint_has_sound_cue(self) -> None:
         snapshot = TimerSnapshot(
@@ -273,9 +446,11 @@ class TimerTimelineTest(unittest.TestCase):
             category=TrainingCategory.CARDIO,
             training_type=TrainingType.HIIT,
             purpose="Test",
-            work_seconds=10,
-            rest_seconds=5,
-            rounds=2,
+            time_settings=WorkoutTimeSettings(
+                work_seconds=10,
+                rest_seconds=5,
+                rounds=2,
+            ),
             exercises=(Exercise("Squat"), Exercise("Push-up")),
         )
         timer = ActiveTimer(template)
@@ -383,6 +558,9 @@ class TimerTimelineTest(unittest.TestCase):
         self.assertEqual(
             native_sound_name_for_sound_cue(SoundCue.FINAL_COUNTDOWN), "Bottle"
         )
+        self.assertEqual(
+            native_sound_name_for_sound_cue(SoundCue.REST_COUNTDOWN), "Pop"
+        )
 
     def test_round_start_cues_use_voice_messages(self) -> None:
         self.assertEqual(
@@ -399,6 +577,76 @@ class TimerTimelineTest(unittest.TestCase):
             "Last exercise",
         )
         self.assertIsNone(voice_message_for_sound_cue(SoundCue.FINAL_COUNTDOWN))
+
+    def test_sound_event_settings_define_mode_and_enabled_state(self) -> None:
+        settings = sound_event_settings_for_cue(SoundCue.WORK_MIDPOINT)
+
+        self.assertTrue(settings.enabled)
+        self.assertEqual(settings.mode, SoundMode.NATIVE_SOUND)
+        self.assertTrue(sound_cue_enabled(SoundCue.WORK_MIDPOINT))
+        self.assertIs(SOUND_EVENT_SETTINGS[SoundCue.WORK_MIDPOINT], settings)
+
+    def test_configurable_sound_events_start_with_unique_native_sounds(self) -> None:
+        native_sound_names = [
+            sound_event_settings_for_cue(cue).native_sound_name
+            for cue, _title, _subtitle in SOUND_SETTING_EVENTS
+        ]
+
+        self.assertNotIn(None, native_sound_names)
+        self.assertEqual(len(native_sound_names), len(set(native_sound_names)))
+
+    def test_sound_event_settings_can_be_changed_globally(self) -> None:
+        original_settings = sound_event_settings_for_cue(SoundCue.WORK_MIDPOINT)
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=5,
+            round_number=1,
+            total_rounds=1,
+            segment_index=1,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+
+        try:
+            update_sound_enabled(SoundCue.WORK_MIDPOINT, False)
+
+            self.assertFalse(sound_cue_enabled(SoundCue.WORK_MIDPOINT))
+            self.assertNotIn(SoundCue.WORK_MIDPOINT, sound_cues_for_snapshot(snapshot))
+
+            update_native_sound_for_cue(SoundCue.WORK_MIDPOINT, "Ping")
+
+            self.assertTrue(sound_cue_enabled(SoundCue.WORK_MIDPOINT))
+            self.assertEqual(
+                native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT), "Ping"
+            )
+        finally:
+            update_sound_event_settings(SoundCue.WORK_MIDPOINT, original_settings)
+
+    def test_voice_sound_events_do_not_return_native_sound_names(self) -> None:
+        self.assertIsNone(native_sound_name_for_sound_cue(SoundCue.ROUND_START))
+        self.assertEqual(
+            voice_message_for_sound_cue(SoundCue.ROUND_START), "Round started"
+        )
+
+    def test_voice_cues_to_prepare_are_defined_in_sound_settings(self) -> None:
+        self.assertEqual(
+            VOICE_CUES_TO_PREPARE,
+            (
+                SoundCue.FIRST_EXERCISE_START,
+                SoundCue.ROUND_START,
+                SoundCue.LAST_ROUND_START,
+                SoundCue.LAST_EXERCISE_START,
+            ),
+        )
+
+    def test_sound_timing_settings_collect_countdown_values(self) -> None:
+        self.assertEqual(SOUND_TIMING.start_preparation_seconds, 10)
+        self.assertEqual(SOUND_TIMING.preparation_countdown_seconds, 5)
+        self.assertEqual(SOUND_TIMING.final_countdown_seconds, 3)
+        self.assertEqual(SOUND_TIMING.rest_countdown_seconds, 5)
+        self.assertTrue(SOUND_TIMING.work_midpoint_enabled)
 
     def test_completed_workout_uses_distinct_native_sound(self) -> None:
         self.assertEqual(

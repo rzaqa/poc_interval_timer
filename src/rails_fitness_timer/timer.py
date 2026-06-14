@@ -3,11 +3,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from rails_fitness_timer.sound_settings import (
+    SOUND_EVENT_SETTINGS,
+    SOUND_TIMING,
+    SoundCue,
+    SoundEventSettings,
+    SoundMode,
+)
 from rails_fitness_timer.templates import WorkoutTemplate
 
-START_PREPARATION_SECONDS = 10
-FINAL_COUNTDOWN_SECONDS = 3
-PREPARATION_BEEP_SECONDS = 5
+START_PREPARATION_SECONDS = SOUND_TIMING.start_preparation_seconds
+FINAL_COUNTDOWN_SECONDS = SOUND_TIMING.final_countdown_seconds
+PREPARATION_BEEP_SECONDS = SOUND_TIMING.preparation_countdown_seconds
 
 
 class TimerPhase(str, Enum):
@@ -16,48 +23,9 @@ class TimerPhase(str, Enum):
     WORK = "Work"
     REST = "Rest"
     ROUND_REST = "Round rest"
+    SECTION_REST = "Section rest"
     COOLDOWN = "Cool-down"
     COMPLETE = "Complete"
-
-
-class SoundCue(str, Enum):
-    PREPARATION_COUNTDOWN = "preparation_countdown"
-    FINAL_COUNTDOWN = "final_countdown"
-    WORK_MIDPOINT = "work_midpoint"
-    FIRST_EXERCISE_START = "first_exercise_start"
-    ROUND_START = "round_start"
-    LAST_ROUND_START = "last_round_start"
-    LAST_EXERCISE_START = "last_exercise_start"
-    WORKOUT_COMPLETE = "workout_complete"
-    WORKOUT_FANFARE = "workout_fanfare"
-
-
-SOUND_CUE_BELL_PATTERNS = {
-    SoundCue.PREPARATION_COUNTDOWN: (0,),
-    SoundCue.FINAL_COUNTDOWN: (0,),
-    SoundCue.WORK_MIDPOINT: (0,),
-    SoundCue.FIRST_EXERCISE_START: (0,),
-    SoundCue.ROUND_START: (0,),
-    SoundCue.LAST_ROUND_START: (0,),
-    SoundCue.LAST_EXERCISE_START: (0,),
-    SoundCue.WORKOUT_COMPLETE: (0, 220, 440),
-    SoundCue.WORKOUT_FANFARE: (0, 260, 520),
-}
-NATIVE_SOUND_NAMES = {
-    SoundCue.PREPARATION_COUNTDOWN: "Ping",
-    SoundCue.FINAL_COUNTDOWN: "Bottle",
-    SoundCue.WORK_MIDPOINT: "Glass",
-    SoundCue.WORKOUT_COMPLETE: "Hero",
-}
-NATIVE_SOUND_SEQUENCES = {
-    SoundCue.WORKOUT_FANFARE: (("Tink", 0), ("Glass", 260), ("Hero", 560)),
-}
-VOICE_CUE_MESSAGES = {
-    SoundCue.FIRST_EXERCISE_START: "Let's go",
-    SoundCue.ROUND_START: "Round started",
-    SoundCue.LAST_ROUND_START: "Last round",
-    SoundCue.LAST_EXERCISE_START: "Last exercise",
-}
 
 
 @dataclass(frozen=True)
@@ -66,7 +34,12 @@ class TimerSegment:
     duration_seconds: int
     title: str
     round_number: int = 0
+    total_rounds: int = 0
     exercise_index: int = 0
+    total_exercises: int = 0
+    section_name: str = ""
+    section_index: int = 0
+    total_sections: int = 0
 
 
 @dataclass(frozen=True)
@@ -83,6 +56,9 @@ class TimerSnapshot:
     is_complete: bool = False
     exercise_index: int = 0
     total_exercises: int = 0
+    section_name: str = ""
+    section_index: int = 0
+    total_sections: int = 0
 
     @property
     def progress(self) -> float:
@@ -110,8 +86,8 @@ class ActiveTimer:
                 phase=TimerPhase.COMPLETE,
                 title="Workout complete",
                 seconds_remaining=0,
-                round_number=self.template.rounds,
-                total_rounds=self.template.rounds,
+                round_number=0,
+                total_rounds=0,
                 segment_index=len(self.segments),
                 total_segments=len(self.segments),
                 segment_duration_seconds=0,
@@ -130,13 +106,16 @@ class ActiveTimer:
             title=segment.title,
             seconds_remaining=self.seconds_remaining,
             round_number=segment.round_number,
-            total_rounds=self.template.rounds,
+            total_rounds=segment.total_rounds,
             segment_index=self.segment_index,
             total_segments=len(self.segments),
             segment_duration_seconds=segment.duration_seconds,
             next_title=next_title,
             exercise_index=segment.exercise_index,
-            total_exercises=self.template.exercise_count,
+            total_exercises=segment.total_exercises,
+            section_name=segment.section_name,
+            section_index=segment.section_index,
+            total_sections=segment.total_sections,
         )
 
     def tick(self) -> TimerSnapshot:
@@ -177,7 +156,9 @@ def build_timer_segments(template: WorkoutTemplate) -> list[TimerSegment]:
         "Get ready",
     )
 
-    if template.total_duration_seconds is not None:
+    if template.sections:
+        _append_section_rounds(segments, template)
+    elif template.total_duration_seconds is not None:
         _append_total_duration_segments(segments, template)
     else:
         _append_exercise_rounds(segments, template)
@@ -229,7 +210,9 @@ def _append_exercise_rounds(
                 work_duration,
                 exercise.name,
                 round_number=round_number,
+                total_rounds=template.rounds,
                 exercise_index=exercise_index,
+                total_exercises=template.exercise_count,
             )
 
             is_last_exercise = exercise_index == template.exercise_count
@@ -240,7 +223,9 @@ def _append_exercise_rounds(
                     rest_between_exercises,
                     "Rest",
                     round_number=round_number,
+                    total_rounds=template.rounds,
                     exercise_index=exercise_index,
+                    total_exercises=template.exercise_count,
                 )
 
         if round_number != template.rounds:
@@ -250,6 +235,68 @@ def _append_exercise_rounds(
                 template.rest_between_rounds_seconds,
                 "Rest between rounds",
                 round_number=round_number,
+                total_rounds=template.rounds,
+            )
+
+
+def _append_section_rounds(
+    segments: list[TimerSegment], template: WorkoutTemplate
+) -> None:
+    for section_index, section in enumerate(template.sections, start=1):
+        for round_number in range(1, section.rounds + 1):
+            for exercise_index, exercise in enumerate(section.exercises, start=1):
+                work_duration = exercise.duration_seconds or template.work_seconds
+                _append_segment(
+                    segments,
+                    TimerPhase.WORK,
+                    work_duration,
+                    exercise.name,
+                    round_number=round_number,
+                    total_rounds=section.rounds,
+                    exercise_index=exercise_index,
+                    total_exercises=section.exercise_count,
+                    section_name=section.name,
+                    section_index=section_index,
+                    total_sections=template.section_count,
+                )
+
+                if exercise_index != section.exercise_count:
+                    _append_segment(
+                        segments,
+                        TimerPhase.REST,
+                        section.rest_between_exercises_seconds,
+                        "Rest",
+                        round_number=round_number,
+                        total_rounds=section.rounds,
+                        exercise_index=exercise_index,
+                        total_exercises=section.exercise_count,
+                        section_name=section.name,
+                        section_index=section_index,
+                        total_sections=template.section_count,
+                    )
+
+            if round_number != section.rounds:
+                _append_segment(
+                    segments,
+                    TimerPhase.ROUND_REST,
+                    section.rest_between_rounds_seconds,
+                    "Rest between rounds",
+                    round_number=round_number,
+                    total_rounds=section.rounds,
+                    section_name=section.name,
+                    section_index=section_index,
+                    total_sections=template.section_count,
+                )
+
+        if section_index != template.section_count:
+            _append_segment(
+                segments,
+                TimerPhase.SECTION_REST,
+                section.rest_after_section_seconds,
+                f"Rest after {section.name}",
+                section_name=section.name,
+                section_index=section_index,
+                total_sections=template.section_count,
             )
 
 
@@ -259,7 +306,12 @@ def _append_segment(
     duration_seconds: int,
     title: str,
     round_number: int = 0,
+    total_rounds: int = 0,
     exercise_index: int = 0,
+    total_exercises: int = 0,
+    section_name: str = "",
+    section_index: int = 0,
+    total_sections: int = 0,
 ) -> None:
     if duration_seconds <= 0:
         return
@@ -269,7 +321,12 @@ def _append_segment(
             duration_seconds=duration_seconds,
             title=title,
             round_number=round_number,
+            total_rounds=total_rounds,
             exercise_index=exercise_index,
+            total_exercises=total_exercises,
+            section_name=section_name,
+            section_index=section_index,
+            total_sections=total_sections,
         )
     )
 
@@ -281,11 +338,14 @@ def format_clock(seconds: int) -> str:
 
 def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
     if snapshot.is_complete:
-        return (SoundCue.WORKOUT_COMPLETE, SoundCue.WORKOUT_FANFARE)
+        return _enabled_sound_cues(
+            SoundCue.WORKOUT_COMPLETE,
+            SoundCue.WORKOUT_FANFARE,
+        )
 
     if snapshot.phase == TimerPhase.PREPARE and snapshot.segment_index == 0:
         if snapshot.seconds_remaining == PREPARATION_BEEP_SECONDS:
-            return (SoundCue.PREPARATION_COUNTDOWN,)
+            return _enabled_sound_cues(SoundCue.PREPARATION_COUNTDOWN)
         return ()
 
     is_work_segment_start = (
@@ -294,47 +354,83 @@ def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
     )
     if is_work_segment_start:
         is_last_round = snapshot.round_number == snapshot.total_rounds
-        is_first_round = snapshot.round_number == 1
+        is_last_section = (
+            snapshot.total_sections == 0
+            or snapshot.section_index == snapshot.total_sections
+        )
         is_first_exercise = snapshot.exercise_index == 1
         is_last_exercise = (
             snapshot.total_exercises > 1
             and snapshot.exercise_index == snapshot.total_exercises
         )
 
-        if is_first_round and is_first_exercise:
-            return (SoundCue.FIRST_EXERCISE_START,)
-        if is_last_round and is_last_exercise:
-            return (SoundCue.LAST_EXERCISE_START,)
+        if snapshot.segment_index == 1 and is_first_exercise:
+            return _enabled_sound_cues(SoundCue.FIRST_EXERCISE_START)
+        if is_last_section and is_last_round and is_last_exercise:
+            return _enabled_sound_cues(SoundCue.LAST_EXERCISE_START)
         if is_first_exercise:
             if is_last_round:
-                return (SoundCue.LAST_ROUND_START,)
-            return (SoundCue.ROUND_START,)
+                return _enabled_sound_cues(SoundCue.LAST_ROUND_START)
+            return _enabled_sound_cues(SoundCue.ROUND_START)
 
-    if 0 < snapshot.seconds_remaining <= FINAL_COUNTDOWN_SECONDS:
-        return (SoundCue.FINAL_COUNTDOWN,)
+    if (
+        snapshot.phase
+        in {TimerPhase.REST, TimerPhase.ROUND_REST, TimerPhase.SECTION_REST}
+        and 0 < snapshot.seconds_remaining <= SOUND_TIMING.rest_countdown_seconds
+    ):
+        return _enabled_sound_cues(SoundCue.REST_COUNTDOWN)
+
+    if (
+        snapshot.phase == TimerPhase.WORK
+        and 0 < snapshot.seconds_remaining <= FINAL_COUNTDOWN_SECONDS
+    ):
+        return _enabled_sound_cues(SoundCue.FINAL_COUNTDOWN)
 
     midpoint = snapshot.segment_duration_seconds // 2
     if (
         snapshot.phase == TimerPhase.WORK
+        and SOUND_TIMING.work_midpoint_enabled
         and midpoint > FINAL_COUNTDOWN_SECONDS
         and snapshot.seconds_remaining == midpoint
     ):
-        return (SoundCue.WORK_MIDPOINT,)
+        return _enabled_sound_cues(SoundCue.WORK_MIDPOINT)
 
     return ()
 
 
+def sound_event_settings_for_cue(cue: SoundCue) -> SoundEventSettings:
+    return SOUND_EVENT_SETTINGS[cue]
+
+
+def sound_cue_enabled(cue: SoundCue) -> bool:
+    settings = sound_event_settings_for_cue(cue)
+    return settings.enabled and settings.mode != SoundMode.SILENT
+
+
+def _enabled_sound_cues(*cues: SoundCue) -> tuple[SoundCue, ...]:
+    return tuple(cue for cue in cues if sound_cue_enabled(cue))
+
+
 def bell_pattern_for_sound_cue(cue: SoundCue) -> tuple[int, ...]:
-    return SOUND_CUE_BELL_PATTERNS[cue]
+    return sound_event_settings_for_cue(cue).fallback_bell_pattern
 
 
 def native_sound_name_for_sound_cue(cue: SoundCue) -> str | None:
-    return NATIVE_SOUND_NAMES.get(cue)
+    settings = sound_event_settings_for_cue(cue)
+    if not settings.enabled or settings.mode != SoundMode.NATIVE_SOUND:
+        return None
+    return settings.native_sound_name
 
 
 def native_sound_sequence_for_sound_cue(cue: SoundCue) -> tuple[tuple[str, int], ...]:
-    return NATIVE_SOUND_SEQUENCES.get(cue, ())
+    settings = sound_event_settings_for_cue(cue)
+    if not settings.enabled or settings.mode != SoundMode.NATIVE_SOUND_SEQUENCE:
+        return ()
+    return settings.native_sound_sequence
 
 
 def voice_message_for_sound_cue(cue: SoundCue) -> str | None:
-    return VOICE_CUE_MESSAGES.get(cue)
+    settings = sound_event_settings_for_cue(cue)
+    if not settings.enabled or settings.mode != SoundMode.VOICE:
+        return None
+    return settings.voice_message
