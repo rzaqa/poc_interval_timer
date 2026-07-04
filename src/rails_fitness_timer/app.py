@@ -10,7 +10,7 @@ from typing import Callable, Literal
 
 import customtkinter as ctk
 
-from rails_fitness_timer.sound_settings import VOICE_CUES_TO_PREPARE
+from rails_fitness_timer.sound_settings import VOICE_CUES_TO_PREPARE, SoundCue
 from rails_fitness_timer.templates import (
     DEFAULT_TEMPLATES,
     Exercise,
@@ -25,9 +25,13 @@ from rails_fitness_timer.timer import (
     TimerSnapshot,
     active_duration_seconds,
     bell_pattern_for_sound_cue,
+    custom_sound_path_for_sound_cue,
+    custom_sound_volume_for_sound_cue,
     native_sound_name_for_sound_cue,
     native_sound_sequence_for_sound_cue,
+    resume_sound_cues_for_snapshot,
     sound_cues_for_snapshot,
+    transition_sound_cues_for_snapshots,
     voice_message_for_sound_cue,
 )
 from rails_fitness_timer.ui.screens.active_timer import render_active_timer
@@ -72,6 +76,8 @@ class RailFitnessTimerApp(ctk.CTk):
         self.timer_render_callback: Callable[[], None] | None = None
         self.timer_summary_scheduled = False
         self.played_sound_cues: set[tuple[int, int, str]] = set()
+        self.sound_processes: list[subprocess.Popen[bytes]] = []
+        self.sound_after_ids: list[str] = []
         self.voice_message_paths: dict[str, Path] = {}
         self._active_scroll_canvas = None
         self._active_scroll_axis: Literal["x", "y"] = "y"
@@ -84,9 +90,7 @@ class RailFitnessTimerApp(ctk.CTk):
 
     def clear_screen(self) -> None:
         self._active_scroll_canvas = None
-        if self.timer_after_id is not None:
-            self.after_cancel(self.timer_after_id)
-            self.timer_after_id = None
+        self._cancel_timer_tick()
         self.timer_render_callback = None
         self.timer_summary_scheduled = False
         self.played_sound_cues.clear()
@@ -1735,18 +1739,40 @@ class RailFitnessTimerApp(ctk.CTk):
             self.timer_running
             and self.active_timer is not None
             and not self.active_timer.is_complete
+            and self.timer_after_id is None
         ):
             self.timer_after_id = self.after(1000, lambda: self._timer_tick(render))
 
+    def _cancel_timer_tick(self) -> None:
+        if self.timer_after_id is None:
+            return
+
+        try:
+            self.after_cancel(self.timer_after_id)
+        except TclError:
+            pass
+        self.timer_after_id = None
+
     def _timer_tick(self, render: Callable[[], None]) -> None:
+        self.timer_after_id = None
         if self.active_timer is not None and self.timer_running:
+            previous_snapshot = self.active_timer.snapshot()
             snapshot = self.active_timer.tick()
+            if snapshot.segment_index != previous_snapshot.segment_index:
+                self._stop_active_sounds()
+                self._play_sound_cues(
+                    snapshot,
+                    cues=transition_sound_cues_for_snapshots(
+                        previous_snapshot, snapshot
+                    ),
+                )
             self._play_sound_cues(snapshot)
             render()
         self._schedule_timer_tick(render)
 
     def _skip_timer_segment(self) -> None:
         if self.active_timer is not None:
+            self._stop_active_sounds()
             snapshot = self.active_timer.skip()
             self.played_sound_cues.clear()
             self._play_sound_cues(snapshot)
@@ -1755,19 +1781,35 @@ class RailFitnessTimerApp(ctk.CTk):
 
     def _reset_active_timer(self) -> None:
         if self.active_timer is not None:
+            self._cancel_timer_tick()
+            self._stop_active_sounds()
             self.active_timer.reset()
             self.timer_running = False
             self.played_sound_cues.clear()
             if self.timer_render_callback is not None:
                 self.timer_render_callback()
 
-    def _play_sound_cues(self, snapshot: TimerSnapshot) -> None:
-        for cue in sound_cues_for_snapshot(snapshot):
+    def _play_sound_cues(
+        self,
+        snapshot: TimerSnapshot,
+        cues: tuple[SoundCue, ...] = (),
+        replay: bool = False,
+    ) -> None:
+        for cue in cues or sound_cues_for_snapshot(snapshot):
             cue_key = (snapshot.segment_index, snapshot.seconds_remaining, cue.value)
-            if cue_key in self.played_sound_cues:
+            if not replay and cue_key in self.played_sound_cues:
                 continue
 
             self.played_sound_cues.add(cue_key)
+            custom_sound_path = custom_sound_path_for_sound_cue(cue)
+            if custom_sound_path is not None:
+                self._play_custom_sound_file(
+                    custom_sound_path,
+                    bell_pattern_for_sound_cue(cue),
+                    custom_sound_volume_for_sound_cue(cue),
+                )
+                continue
+
             voice_message = voice_message_for_sound_cue(cue)
             if voice_message is not None:
                 self._speak_native_message(
@@ -1790,13 +1832,24 @@ class RailFitnessTimerApp(ctk.CTk):
             else:
                 self._play_bell_pattern(bell_pattern_for_sound_cue(cue))
 
+    def _play_resume_sound_cues(self) -> None:
+        if self.active_timer is None:
+            return
+
+        snapshot = self.active_timer.snapshot()
+        self._play_sound_cues(
+            snapshot,
+            cues=resume_sound_cues_for_snapshot(snapshot),
+            replay=True,
+        )
+
     def _speak_native_message(
         self, message: str, fallback_pattern_delays_ms: tuple[int, ...]
     ) -> None:
         voice_path = self.voice_message_paths.get(message)
         if sys.platform == "darwin" and voice_path is not None and voice_path.exists():
             try:
-                subprocess.Popen(("afplay", "-v", NATIVE_SOUND_VOLUME, str(voice_path)))
+                self._start_afplay(voice_path)
                 return
             except OSError:
                 pass
@@ -1848,20 +1901,34 @@ class RailFitnessTimerApp(ctk.CTk):
             if not sound_path.exists():
                 continue
 
-            self.after(
+            self._schedule_sound_callback(
                 delay_ms,
-                lambda path=sound_path: subprocess.Popen(
-                    ("afplay", "-v", NATIVE_SOUND_VOLUME, str(path))
-                ),
+                lambda path=sound_path: self._start_afplay(path),
             )
             played_any_sound = True
 
         if not played_any_sound:
             self._play_bell_pattern(fallback_pattern_delays_ms)
 
+    def _play_custom_sound_file(
+        self,
+        sound_path: Path,
+        fallback_pattern_delays_ms: tuple[int, ...],
+        volume: str | None = None,
+    ) -> None:
+        if sys.platform == "darwin" and sound_path.exists():
+            try:
+                self._stop_active_sounds()
+                self._start_afplay(sound_path, volume)
+                return
+            except OSError:
+                pass
+
+        self._play_bell_pattern(fallback_pattern_delays_ms)
+
     def _play_bell_pattern(self, pattern_delays_ms: tuple[int, ...]) -> None:
         for delay_ms in pattern_delays_ms:
-            self.after(delay_ms, self.bell)
+            self._schedule_sound_callback(delay_ms, self.bell)
 
     def _play_native_sound(
         self, sound_name: str, fallback_pattern_delays_ms: tuple[int, ...]
@@ -1870,14 +1937,50 @@ class RailFitnessTimerApp(ctk.CTk):
             sound_path = Path(f"/System/Library/Sounds/{sound_name}.aiff")
             if sound_path.exists():
                 try:
-                    subprocess.Popen(
-                        ("afplay", "-v", NATIVE_SOUND_VOLUME, str(sound_path))
-                    )
+                    self._start_afplay(sound_path)
                     return
                 except OSError:
                     pass
 
         self._play_bell_pattern(fallback_pattern_delays_ms)
+
+    def _start_afplay(self, sound_path: Path, volume: str | None = None) -> None:
+        self._clear_finished_sound_processes()
+        process = subprocess.Popen(
+            ("afplay", "-v", volume or NATIVE_SOUND_VOLUME, str(sound_path))
+        )
+        self.sound_processes.append(process)
+
+    def _schedule_sound_callback(
+        self, delay_ms: int, callback: Callable[[], None]
+    ) -> None:
+        after_id = ""
+
+        def run_callback() -> None:
+            if after_id in self.sound_after_ids:
+                self.sound_after_ids.remove(after_id)
+            callback()
+
+        after_id = self.after(delay_ms, run_callback)
+        self.sound_after_ids.append(after_id)
+
+    def _clear_finished_sound_processes(self) -> None:
+        self.sound_processes = [
+            process for process in self.sound_processes if process.poll() is None
+        ]
+
+    def _stop_active_sounds(self) -> None:
+        for after_id in self.sound_after_ids:
+            try:
+                self.after_cancel(after_id)
+            except TclError:
+                pass
+        self.sound_after_ids.clear()
+
+        for process in self.sound_processes:
+            if process.poll() is None:
+                process.terminate()
+        self.sound_processes.clear()
 
     def _timer_action_button(
         self,

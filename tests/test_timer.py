@@ -5,6 +5,7 @@ from rails_fitness_timer.sound_settings import (
     SOUND_TIMING,
     VOICE_CUES_TO_PREPARE,
     SoundMode,
+    update_custom_sound_for_cue,
     update_native_sound_for_cue,
     update_sound_enabled,
     update_sound_event_settings,
@@ -34,12 +35,16 @@ from rails_fitness_timer.timer import (
     active_duration_seconds,
     bell_pattern_for_sound_cue,
     build_timer_segments,
+    custom_sound_path_for_sound_cue,
+    custom_sound_volume_for_sound_cue,
     format_clock,
     native_sound_name_for_sound_cue,
     native_sound_sequence_for_sound_cue,
+    resume_sound_cues_for_snapshot,
     sound_cue_enabled,
     sound_cues_for_snapshot,
     sound_event_settings_for_cue,
+    transition_sound_cues_for_snapshots,
     voice_message_for_sound_cue,
 )
 from rails_fitness_timer.ui.screens.active_timer import render_active_timer
@@ -149,7 +154,9 @@ class UIStructureTest(unittest.TestCase):
         configured_cues = {cue for cue, _title, _subtitle in SOUND_SETTING_EVENTS}
 
         self.assertGreaterEqual(len(SELECTABLE_NATIVE_SOUNDS), 5)
-        self.assertEqual(len(SOUND_SETTING_EVENTS), 9)
+        self.assertEqual(len(SOUND_SETTING_EVENTS), 10)
+        self.assertIn(SoundCue.PREPARATION_START, configured_cues)
+        self.assertIn(SoundCue.EXERCISE_COMPLETE, configured_cues)
         self.assertIn(SoundCue.FINAL_COUNTDOWN, configured_cues)
         self.assertIn(SoundCue.WORK_MIDPOINT, configured_cues)
         self.assertIn(SoundCue.WORKOUT_COMPLETE, configured_cues)
@@ -310,7 +317,7 @@ class TimerTimelineTest(unittest.TestCase):
         self.assertEqual(format_clock(0), "00:00")
         self.assertEqual(format_clock(65), "01:05")
 
-    def test_preparation_seconds_before_final_countdown_have_unique_sound_cues(
+    def test_preparation_keeps_single_ten_second_countdown_sound(
         self,
     ) -> None:
         snapshot = TimerSnapshot(
@@ -325,15 +332,30 @@ class TimerTimelineTest(unittest.TestCase):
             next_title="Squat",
         )
 
-        self.assertIn(SoundCue.PREPARATION_COUNTDOWN, sound_cues_for_snapshot(snapshot))
+        self.assertEqual(sound_cues_for_snapshot(snapshot), ())
 
-    def test_preparation_final_three_seconds_do_not_use_final_countdown_cue(
+    def test_preparation_final_seconds_keep_ten_second_countdown_running(
         self,
     ) -> None:
         snapshot = TimerSnapshot(
             phase=TimerPhase.PREPARE,
             title="Get ready",
             seconds_remaining=3,
+            round_number=0,
+            total_rounds=1,
+            segment_index=0,
+            total_segments=1,
+            segment_duration_seconds=START_PREPARATION_SECONDS,
+            next_title="Squat",
+        )
+
+        self.assertEqual(sound_cues_for_snapshot(snapshot), ())
+
+    def test_preparation_custom_final_countdown_does_not_repeat(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.PREPARE,
+            title="Get ready",
+            seconds_remaining=2,
             round_number=0,
             total_rounds=1,
             segment_index=0,
@@ -359,6 +381,54 @@ class TimerTimelineTest(unittest.TestCase):
 
         self.assertEqual(sound_cues_for_snapshot(snapshot), ())
 
+    def test_resume_replays_current_preparation_countdown_sound(self) -> None:
+        early_prepare = TimerSnapshot(
+            phase=TimerPhase.PREPARE,
+            title="Get ready",
+            seconds_remaining=8,
+            round_number=0,
+            total_rounds=1,
+            segment_index=0,
+            total_segments=1,
+            segment_duration_seconds=START_PREPARATION_SECONDS,
+            next_title="Squat",
+        )
+        middle_prepare = TimerSnapshot(
+            phase=TimerPhase.PREPARE,
+            title="Get ready",
+            seconds_remaining=4,
+            round_number=0,
+            total_rounds=1,
+            segment_index=0,
+            total_segments=1,
+            segment_duration_seconds=START_PREPARATION_SECONDS,
+            next_title="Squat",
+        )
+        final_prepare = TimerSnapshot(
+            phase=TimerPhase.PREPARE,
+            title="Get ready",
+            seconds_remaining=2,
+            round_number=0,
+            total_rounds=1,
+            segment_index=0,
+            total_segments=1,
+            segment_duration_seconds=START_PREPARATION_SECONDS,
+            next_title="Squat",
+        )
+
+        self.assertEqual(
+            resume_sound_cues_for_snapshot(early_prepare),
+            (SoundCue.PREPARATION_START,),
+        )
+        self.assertEqual(
+            resume_sound_cues_for_snapshot(middle_prepare),
+            (SoundCue.PREPARATION_START,),
+        )
+        self.assertEqual(
+            resume_sound_cues_for_snapshot(final_prepare),
+            (SoundCue.PREPARATION_START,),
+        )
+
     def test_work_last_three_seconds_have_final_countdown_sound_cues(self) -> None:
         snapshot = TimerSnapshot(
             phase=TimerPhase.WORK,
@@ -374,8 +444,82 @@ class TimerTimelineTest(unittest.TestCase):
 
         self.assertIn(SoundCue.FINAL_COUNTDOWN, sound_cues_for_snapshot(snapshot))
 
-    def test_rest_last_five_seconds_have_rest_countdown_sound_cues(self) -> None:
+    def test_work_custom_final_countdown_does_not_repeat(self) -> None:
         snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=2,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+
+        self.assertEqual(sound_cues_for_snapshot(snapshot), ())
+
+    def test_resume_replays_current_work_final_countdown_sound(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=2,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+
+        self.assertEqual(
+            resume_sound_cues_for_snapshot(snapshot), (SoundCue.FINAL_COUNTDOWN,)
+        )
+
+    def test_work_to_rest_transition_has_exercise_complete_sound(self) -> None:
+        previous_snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=1,
+            round_number=1,
+            total_rounds=1,
+            segment_index=1,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+        current_snapshot = TimerSnapshot(
+            phase=TimerPhase.REST,
+            title="Rest",
+            seconds_remaining=20,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=20,
+            next_title="Push-up",
+        )
+
+        self.assertEqual(
+            transition_sound_cues_for_snapshots(previous_snapshot, current_snapshot),
+            (SoundCue.EXERCISE_COMPLETE,),
+        )
+
+    def test_work_to_short_rest_uses_rest_countdown_without_extra_complete_sound(
+        self,
+    ) -> None:
+        previous_snapshot = TimerSnapshot(
+            phase=TimerPhase.WORK,
+            title="Squat",
+            seconds_remaining=1,
+            round_number=1,
+            total_rounds=1,
+            segment_index=1,
+            total_segments=4,
+            segment_duration_seconds=10,
+            next_title="Rest",
+        )
+        current_snapshot = TimerSnapshot(
             phase=TimerPhase.REST,
             title="Rest",
             seconds_remaining=5,
@@ -383,22 +527,71 @@ class TimerTimelineTest(unittest.TestCase):
             total_rounds=1,
             segment_index=2,
             total_segments=4,
-            segment_duration_seconds=10,
+            segment_duration_seconds=5,
+            next_title="Push-up",
+        )
+
+        self.assertEqual(
+            transition_sound_cues_for_snapshots(previous_snapshot, current_snapshot), ()
+        )
+
+    def test_rest_last_ten_seconds_have_rest_countdown_sound_cues(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.REST,
+            title="Rest",
+            seconds_remaining=10,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=20,
             next_title="Push-up",
         )
 
         self.assertEqual(sound_cues_for_snapshot(snapshot), (SoundCue.REST_COUNTDOWN,))
 
+    def test_rest_custom_countdown_does_not_repeat(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.REST,
+            title="Rest",
+            seconds_remaining=9,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=20,
+            next_title="Push-up",
+        )
+
+        self.assertEqual(sound_cues_for_snapshot(snapshot), ())
+
+    def test_resume_replays_current_rest_countdown_sound(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.REST,
+            title="Rest",
+            seconds_remaining=9,
+            round_number=1,
+            total_rounds=1,
+            segment_index=2,
+            total_segments=4,
+            segment_duration_seconds=20,
+            next_title="Push-up",
+        )
+
+        self.assertEqual(
+            resume_sound_cues_for_snapshot(snapshot), (SoundCue.REST_COUNTDOWN,)
+        )
+
     def test_work_midpoint_has_sound_cue(self) -> None:
         snapshot = TimerSnapshot(
             phase=TimerPhase.WORK,
             title="Squat",
-            seconds_remaining=5,
+            seconds_remaining=15,
             round_number=1,
             total_rounds=1,
             segment_index=1,
             total_segments=4,
-            segment_duration_seconds=10,
+            segment_duration_seconds=30,
             next_title="Rest",
         )
 
@@ -504,12 +697,12 @@ class TimerTimelineTest(unittest.TestCase):
         snapshot = TimerSnapshot(
             phase=TimerPhase.WORK,
             title="Push-up",
-            seconds_remaining=10,
+            seconds_remaining=15,
             round_number=1,
             total_rounds=3,
             segment_index=3,
             total_segments=10,
-            segment_duration_seconds=10,
+            segment_duration_seconds=20,
             next_title="Rest",
             exercise_index=2,
             total_exercises=4,
@@ -533,11 +726,29 @@ class TimerTimelineTest(unittest.TestCase):
 
         self.assertEqual(
             sound_cues_for_snapshot(snapshot),
-            (SoundCue.WORKOUT_COMPLETE, SoundCue.WORKOUT_FANFARE),
+            (SoundCue.WORKOUT_COMPLETE,),
         )
 
-    def test_final_countdown_uses_one_bell_per_second(self) -> None:
-        self.assertEqual(bell_pattern_for_sound_cue(SoundCue.FINAL_COUNTDOWN), (0,))
+    def test_preparation_start_has_sound_cue(self) -> None:
+        snapshot = TimerSnapshot(
+            phase=TimerPhase.PREPARE,
+            title="Get ready",
+            seconds_remaining=START_PREPARATION_SECONDS,
+            round_number=0,
+            total_rounds=0,
+            segment_index=0,
+            total_segments=4,
+            segment_duration_seconds=START_PREPARATION_SECONDS,
+            next_title="Squat",
+        )
+
+        self.assertEqual(
+            sound_cues_for_snapshot(snapshot), (SoundCue.PREPARATION_START,)
+        )
+
+    def test_final_countdown_uses_solid_fallback_bell_pattern(self) -> None:
+        self.assertEqual(bell_pattern_for_sound_cue(SoundCue.FINAL_COUNTDOWN), (0, 90))
+        self.assertEqual(bell_pattern_for_sound_cue(SoundCue.REST_COUNTDOWN), (0, 120))
 
     def test_work_midpoint_uses_one_bell(self) -> None:
         self.assertEqual(bell_pattern_for_sound_cue(SoundCue.WORK_MIDPOINT), (0,))
@@ -551,15 +762,29 @@ class TimerTimelineTest(unittest.TestCase):
             native_sound_name_for_sound_cue(SoundCue.FINAL_COUNTDOWN),
         )
 
-    def test_countdown_cues_use_native_sounds(self) -> None:
+    def test_countdown_cues_use_selected_custom_sounds(self) -> None:
+        expected_file_names = {
+            SoundCue.PREPARATION_START: "ten_seconds_countdown_start.wav",
+            SoundCue.FINAL_COUNTDOWN: "three_seconds_and_final_beep.mp3",
+            SoundCue.REST_COUNTDOWN: "ten_seconds_countdown_start.wav",
+            SoundCue.EXERCISE_COMPLETE: "three_seconds-beep.mp3",
+            SoundCue.WORKOUT_COMPLETE: "soft_finish_chime.wav",
+        }
+
+        for cue, file_name in expected_file_names.items():
+            with self.subTest(cue=cue):
+                sound_path = custom_sound_path_for_sound_cue(cue)
+
+                self.assertIsNotNone(sound_path)
+                self.assertEqual(sound_path.name, file_name)
+                self.assertIsNone(native_sound_name_for_sound_cue(cue))
+
+    def test_last_three_seconds_and_exercise_complete_use_louder_volume(self) -> None:
         self.assertEqual(
-            native_sound_name_for_sound_cue(SoundCue.PREPARATION_COUNTDOWN), "Ping"
+            custom_sound_volume_for_sound_cue(SoundCue.FINAL_COUNTDOWN), "2.8"
         )
         self.assertEqual(
-            native_sound_name_for_sound_cue(SoundCue.FINAL_COUNTDOWN), "Bottle"
-        )
-        self.assertEqual(
-            native_sound_name_for_sound_cue(SoundCue.REST_COUNTDOWN), "Pop"
+            custom_sound_volume_for_sound_cue(SoundCue.EXERCISE_COMPLETE), "2.4"
         )
 
     def test_round_start_cues_use_voice_messages(self) -> None:
@@ -586,14 +811,20 @@ class TimerTimelineTest(unittest.TestCase):
         self.assertTrue(sound_cue_enabled(SoundCue.WORK_MIDPOINT))
         self.assertIs(SOUND_EVENT_SETTINGS[SoundCue.WORK_MIDPOINT], settings)
 
-    def test_configurable_sound_events_start_with_unique_native_sounds(self) -> None:
-        native_sound_names = [
-            sound_event_settings_for_cue(cue).native_sound_name
+    def test_configurable_sound_events_start_with_sound_choices(self) -> None:
+        settings_with_sound_choices = [
+            sound_event_settings_for_cue(cue)
             for cue, _title, _subtitle in SOUND_SETTING_EVENTS
         ]
 
-        self.assertNotIn(None, native_sound_names)
-        self.assertEqual(len(native_sound_names), len(set(native_sound_names)))
+        self.assertTrue(
+            all(
+                settings.native_sound_name is not None
+                or settings.custom_sound_path is not None
+                or settings.voice_message is not None
+                for settings in settings_with_sound_choices
+            )
+        )
 
     def test_sound_event_settings_can_be_changed_globally(self) -> None:
         original_settings = sound_event_settings_for_cue(SoundCue.WORK_MIDPOINT)
@@ -621,6 +852,18 @@ class TimerTimelineTest(unittest.TestCase):
             self.assertEqual(
                 native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT), "Ping"
             )
+
+            update_custom_sound_for_cue(
+                SoundCue.WORK_MIDPOINT,
+                "temp/sounds/selected/three_seconds-beep.mp3",
+            )
+
+            self.assertTrue(sound_cue_enabled(SoundCue.WORK_MIDPOINT))
+            self.assertEqual(
+                custom_sound_path_for_sound_cue(SoundCue.WORK_MIDPOINT).name,
+                "three_seconds-beep.mp3",
+            )
+            self.assertIsNone(native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT))
         finally:
             update_sound_event_settings(SoundCue.WORK_MIDPOINT, original_settings)
 
@@ -643,24 +886,22 @@ class TimerTimelineTest(unittest.TestCase):
 
     def test_sound_timing_settings_collect_countdown_values(self) -> None:
         self.assertEqual(SOUND_TIMING.start_preparation_seconds, 10)
-        self.assertEqual(SOUND_TIMING.preparation_countdown_seconds, 5)
+        self.assertEqual(SOUND_TIMING.preparation_countdown_seconds, 10)
         self.assertEqual(SOUND_TIMING.final_countdown_seconds, 3)
-        self.assertEqual(SOUND_TIMING.rest_countdown_seconds, 5)
+        self.assertEqual(SOUND_TIMING.rest_countdown_seconds, 10)
         self.assertTrue(SOUND_TIMING.work_midpoint_enabled)
 
-    def test_completed_workout_uses_distinct_native_sound(self) -> None:
-        self.assertEqual(
-            native_sound_name_for_sound_cue(SoundCue.WORKOUT_COMPLETE), "Hero"
-        )
-        self.assertNotEqual(
-            native_sound_name_for_sound_cue(SoundCue.WORKOUT_COMPLETE),
-            native_sound_name_for_sound_cue(SoundCue.WORK_MIDPOINT),
-        )
+    def test_completed_workout_uses_selected_final_sound(self) -> None:
+        sound_path = custom_sound_path_for_sound_cue(SoundCue.WORKOUT_COMPLETE)
 
-    def test_completed_workout_uses_soft_fanfare_sequence(self) -> None:
+        self.assertIsNotNone(sound_path)
+        self.assertEqual(sound_path.name, "soft_finish_chime.wav")
+
+    def test_soft_fanfare_sequence_is_disabled_when_final_file_is_configured(
+        self,
+    ) -> None:
         self.assertEqual(
-            native_sound_sequence_for_sound_cue(SoundCue.WORKOUT_FANFARE),
-            (("Tink", 0), ("Glass", 260), ("Hero", 560)),
+            native_sound_sequence_for_sound_cue(SoundCue.WORKOUT_FANFARE), ()
         )
 
 

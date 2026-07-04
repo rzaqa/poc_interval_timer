@@ -5,7 +5,12 @@ from typing import Any
 import customtkinter as ctk
 
 from rails_fitness_timer.templates import WorkoutTemplate
-from rails_fitness_timer.timer import ActiveTimer, format_clock
+from rails_fitness_timer.timer import (
+    ActiveTimer,
+    TimerPhase,
+    TimerSnapshot,
+    format_clock,
+)
 from rails_fitness_timer.ui.theme import (
     COLOR_MUTED,
     COLOR_PRIMARY,
@@ -95,7 +100,11 @@ def render_active_timer(app: Any, template: WorkoutTemplate) -> None:
     app._timer_action_button(
         secondary_actions,
         "Finish",
-        lambda: app.show_workout_results(template, finished_early=True),
+        lambda: (
+            app._cancel_timer_tick(),
+            app._stop_active_sounds(),
+            app.show_workout_results(template, finished_early=True),
+        ),
         2,
     )
 
@@ -113,7 +122,7 @@ def render_active_timer(app: Any, template: WorkoutTemplate) -> None:
 
         accent = PHASE_COLORS[snapshot.phase]
         phase_label.configure(text=snapshot.phase.value.upper(), text_color=accent)
-        title_label.configure(text=snapshot.title)
+        title_label.configure(text=_title_text(snapshot))
         time_label.configure(text=format_clock(snapshot.seconds_remaining))
         section_prefix = f"{snapshot.section_name} · " if snapshot.section_name else ""
         round_label.configure(
@@ -137,11 +146,27 @@ def render_active_timer(app: Any, template: WorkoutTemplate) -> None:
             app.show_workout_results(template)
             return
         app.timer_running = not app.timer_running
+        if not app.timer_running:
+            app._cancel_timer_tick()
+            app._stop_active_sounds()
         pause_button.configure(text="Pause" if app.timer_running else "Resume")
         if app.timer_running:
+            app._play_resume_sound_cues()
             app._schedule_timer_tick(render)
 
     pause_button.configure(command=toggle_running)
     app.timer_render_callback = render
     render()
+    app._play_sound_cues(app.active_timer.snapshot())
     app._schedule_timer_tick(render)
+
+
+def _title_text(snapshot: TimerSnapshot) -> str:
+    if snapshot.phase in {
+        TimerPhase.REST,
+        TimerPhase.ROUND_REST,
+        TimerPhase.SECTION_REST,
+    } and snapshot.title.lower().startswith("rest"):
+        return ""
+
+    return snapshot.title

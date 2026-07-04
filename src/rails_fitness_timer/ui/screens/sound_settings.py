@@ -8,7 +8,11 @@ from rails_fitness_timer.sound_settings import (
     AVAILABLE_NATIVE_SOUND_NAMES,
     SoundCue,
     SoundMode,
+    project_relative_sound_path,
+    resolve_custom_sound_path,
+    selected_custom_sound_files,
     sound_event_settings_for_cue,
+    update_custom_sound_for_cue,
     update_native_sound_for_cue,
     update_sound_enabled,
 )
@@ -25,24 +29,29 @@ from rails_fitness_timer.ui.theme import (
 
 SOUND_SETTING_EVENTS = (
     (
-        SoundCue.PREPARATION_COUNTDOWN,
+        SoundCue.PREPARATION_START,
         "Preparation countdown",
-        "Signal five seconds before the first exercise starts.",
+        "10-second countdown before the first exercise starts.",
     ),
     (
         SoundCue.FINAL_COUNTDOWN,
-        "Last 3 seconds",
+        "Work last 3 seconds",
         "Countdown at the end of each work interval.",
     ),
     (
         SoundCue.REST_COUNTDOWN,
-        "Rest countdown",
-        "Signal during the last five seconds of rest.",
+        "Rest last 10 seconds",
+        "Countdown at the end of rest.",
     ),
     (
         SoundCue.WORK_MIDPOINT,
         "Interval midpoint",
         "Signal when the work interval reaches the middle.",
+    ),
+    (
+        SoundCue.EXERCISE_COMPLETE,
+        "Exercise complete",
+        "Signal when a work interval ends before rest.",
     ),
     (
         SoundCue.FIRST_EXERCISE_START,
@@ -74,6 +83,8 @@ SOUND_SETTING_EVENTS = (
 SELECTABLE_NATIVE_SOUNDS = (
     "Ping",
     "Bottle",
+    "Basso",
+    "Sosumi",
     "Pop",
     "Glass",
     "Tink",
@@ -82,6 +93,9 @@ SELECTABLE_NATIVE_SOUNDS = (
     "Submarine",
     "Hero",
 )
+
+NATIVE_OPTION_PREFIX = "Native · "
+CUSTOM_OPTION_PREFIX = "Selected · "
 
 
 def render_sound_settings(app: Any) -> None:
@@ -128,13 +142,21 @@ def _sound_event_card(
         for sound_name in SELECTABLE_NATIVE_SOUNDS
         if sound_name in AVAILABLE_NATIVE_SOUND_NAMES
     )
+    native_options = {
+        f"{NATIVE_OPTION_PREFIX}{sound_name}": sound_name for sound_name in sound_names
+    }
+    custom_options = {
+        f"{CUSTOM_OPTION_PREFIX}{sound_path.name}": project_relative_sound_path(
+            sound_path
+        )
+        for sound_path in selected_custom_sound_files()
+    }
+    sound_options = native_options | custom_options
     selected_sound = ctk.StringVar(
-        value=settings.native_sound_name
-        if settings.native_sound_name in sound_names
-        else sound_names[0]
+        value=_selected_option_value(settings, native_options, custom_options)
     )
     enabled_var = ctk.BooleanVar(value=settings.enabled)
-    status_var = ctk.StringVar(value=_status_text(cue, selected_sound.get()))
+    status_var = ctk.StringVar(value=_status_text(cue))
 
     card = ctk.CTkFrame(
         parent,
@@ -169,7 +191,7 @@ def _sound_event_card(
 
     def apply_enabled_state() -> None:
         update_sound_enabled(cue, enabled_var.get())
-        status_var.set(_status_text(cue, selected_sound.get()))
+        status_var.set(_status_text(cue))
 
     ctk.CTkSwitch(
         header,
@@ -189,8 +211,11 @@ def _sound_event_card(
     def apply_selected_sound(selected_value: str) -> None:
         selected_sound.set(selected_value)
         enabled_var.set(True)
-        update_native_sound_for_cue(cue, selected_value)
-        status_var.set(_status_text(cue, selected_value))
+        if selected_value in native_options:
+            update_native_sound_for_cue(cue, native_options[selected_value])
+        elif selected_value in custom_options:
+            update_custom_sound_for_cue(cue, custom_options[selected_value])
+        status_var.set(_status_text(cue))
 
     ctk.CTkOptionMenu(
         controls,
@@ -204,17 +229,33 @@ def _sound_event_card(
         text_color=COLOR_TEXT,
         font=ctk.CTkFont(size=14),
         corner_radius=14,
-        values=list(sound_names),
+        values=list(sound_options),
         variable=selected_sound,
         command=apply_selected_sound,
     ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
     def preview_sound() -> None:
         settings_to_preview = sound_event_settings_for_cue(cue)
-        app._play_native_sound(
-            selected_sound.get(),
-            settings_to_preview.fallback_bell_pattern,
-        )
+        if settings_to_preview.mode == SoundMode.CUSTOM_FILE:
+            sound_path = resolve_custom_sound_path(
+                settings_to_preview.custom_sound_path
+            )
+            if sound_path is not None:
+                app._play_custom_sound_file(
+                    sound_path,
+                    settings_to_preview.fallback_bell_pattern,
+                    settings_to_preview.custom_sound_volume,
+                )
+                return
+
+        if settings_to_preview.native_sound_name is not None:
+            app._play_native_sound(
+                settings_to_preview.native_sound_name,
+                settings_to_preview.fallback_bell_pattern,
+            )
+            return
+
+        app._play_bell_pattern(settings_to_preview.fallback_bell_pattern)
 
     ctk.CTkButton(
         controls,
@@ -239,10 +280,32 @@ def _sound_event_card(
     ).pack(fill="x", padx=14, pady=(0, 12))
 
 
-def _status_text(cue: SoundCue, selected_sound: str) -> str:
+def _selected_option_value(
+    settings,
+    native_options: dict[str, str],
+    custom_options: dict[str, str],
+) -> str:
+    if settings.mode == SoundMode.CUSTOM_FILE and settings.custom_sound_path:
+        for label, sound_path in custom_options.items():
+            if sound_path == settings.custom_sound_path:
+                return label
+
+    if settings.native_sound_name:
+        for label, sound_name in native_options.items():
+            if sound_name == settings.native_sound_name:
+                return label
+
+    return next(iter(native_options))
+
+
+def _status_text(cue: SoundCue) -> str:
     settings = sound_event_settings_for_cue(cue)
     if not settings.enabled:
         return "Disabled"
+    if settings.mode == SoundMode.CUSTOM_FILE and settings.custom_sound_path:
+        return f"Current: {settings.mode.value} · {settings.custom_sound_path}"
     if settings.mode == SoundMode.VOICE and settings.voice_message:
-        return f"Current: {settings.mode.value} · {settings.voice_message} · sound: {selected_sound}"
-    return f"Current: {settings.mode.value} · {selected_sound}"
+        return f"Current: {settings.mode.value} · {settings.voice_message}"
+    if settings.native_sound_name:
+        return f"Current: {settings.mode.value} · {settings.native_sound_name}"
+    return f"Current: {settings.mode.value}"

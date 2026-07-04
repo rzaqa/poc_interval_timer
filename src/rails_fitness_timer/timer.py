@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 from rails_fitness_timer.sound_settings import (
     SOUND_EVENT_SETTINGS,
@@ -9,6 +10,7 @@ from rails_fitness_timer.sound_settings import (
     SoundCue,
     SoundEventSettings,
     SoundMode,
+    resolve_custom_sound_path,
 )
 from rails_fitness_timer.templates import WorkoutTemplate
 
@@ -344,8 +346,8 @@ def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
         )
 
     if snapshot.phase == TimerPhase.PREPARE and snapshot.segment_index == 0:
-        if snapshot.seconds_remaining == PREPARATION_BEEP_SECONDS:
-            return _enabled_sound_cues(SoundCue.PREPARATION_COUNTDOWN)
+        if snapshot.seconds_remaining == START_PREPARATION_SECONDS:
+            return _enabled_sound_cues(SoundCue.PREPARATION_START)
         return ()
 
     is_work_segment_start = (
@@ -373,16 +375,21 @@ def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
                 return _enabled_sound_cues(SoundCue.LAST_ROUND_START)
             return _enabled_sound_cues(SoundCue.ROUND_START)
 
-    if (
-        snapshot.phase
-        in {TimerPhase.REST, TimerPhase.ROUND_REST, TimerPhase.SECTION_REST}
-        and 0 < snapshot.seconds_remaining <= SOUND_TIMING.rest_countdown_seconds
+    if snapshot.phase in {
+        TimerPhase.REST,
+        TimerPhase.ROUND_REST,
+        TimerPhase.SECTION_REST,
+    } and _countdown_cue_should_play(
+        SoundCue.REST_COUNTDOWN,
+        snapshot.seconds_remaining,
+        SOUND_TIMING.rest_countdown_seconds,
     ):
         return _enabled_sound_cues(SoundCue.REST_COUNTDOWN)
 
-    if (
-        snapshot.phase == TimerPhase.WORK
-        and 0 < snapshot.seconds_remaining <= FINAL_COUNTDOWN_SECONDS
+    if snapshot.phase == TimerPhase.WORK and _countdown_cue_should_play(
+        SoundCue.FINAL_COUNTDOWN,
+        snapshot.seconds_remaining,
+        FINAL_COUNTDOWN_SECONDS,
     ):
         return _enabled_sound_cues(SoundCue.FINAL_COUNTDOWN)
 
@@ -394,6 +401,47 @@ def sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
         and snapshot.seconds_remaining == midpoint
     ):
         return _enabled_sound_cues(SoundCue.WORK_MIDPOINT)
+
+    return ()
+
+
+def resume_sound_cues_for_snapshot(snapshot: TimerSnapshot) -> tuple[SoundCue, ...]:
+    if snapshot.is_complete:
+        return ()
+
+    if snapshot.phase == TimerPhase.PREPARE and snapshot.segment_index == 0:
+        if snapshot.seconds_remaining > 0:
+            return _enabled_sound_cues(SoundCue.PREPARATION_START)
+
+    if (
+        snapshot.phase
+        in {
+            TimerPhase.REST,
+            TimerPhase.ROUND_REST,
+            TimerPhase.SECTION_REST,
+        }
+        and 0 < snapshot.seconds_remaining <= SOUND_TIMING.rest_countdown_seconds
+    ):
+        return _enabled_sound_cues(SoundCue.REST_COUNTDOWN)
+
+    if snapshot.phase == TimerPhase.WORK and 0 < snapshot.seconds_remaining <= (
+        FINAL_COUNTDOWN_SECONDS
+    ):
+        return _enabled_sound_cues(SoundCue.FINAL_COUNTDOWN)
+
+    return sound_cues_for_snapshot(snapshot)
+
+
+def transition_sound_cues_for_snapshots(
+    previous_snapshot: TimerSnapshot, current_snapshot: TimerSnapshot
+) -> tuple[SoundCue, ...]:
+    if (
+        previous_snapshot.phase == TimerPhase.WORK
+        and current_snapshot.phase
+        in {TimerPhase.REST, TimerPhase.ROUND_REST, TimerPhase.SECTION_REST}
+        and current_snapshot.seconds_remaining > SOUND_TIMING.rest_countdown_seconds
+    ):
+        return _enabled_sound_cues(SoundCue.EXERCISE_COMPLETE)
 
     return ()
 
@@ -411,6 +459,19 @@ def _enabled_sound_cues(*cues: SoundCue) -> tuple[SoundCue, ...]:
     return tuple(cue for cue in cues if sound_cue_enabled(cue))
 
 
+def _countdown_cue_should_play(
+    cue: SoundCue, seconds_remaining: int, countdown_seconds: int
+) -> bool:
+    if not 0 < seconds_remaining <= countdown_seconds:
+        return False
+
+    settings = sound_event_settings_for_cue(cue)
+    if settings.mode == SoundMode.CUSTOM_FILE:
+        return seconds_remaining == countdown_seconds
+
+    return True
+
+
 def bell_pattern_for_sound_cue(cue: SoundCue) -> tuple[int, ...]:
     return sound_event_settings_for_cue(cue).fallback_bell_pattern
 
@@ -420,6 +481,20 @@ def native_sound_name_for_sound_cue(cue: SoundCue) -> str | None:
     if not settings.enabled or settings.mode != SoundMode.NATIVE_SOUND:
         return None
     return settings.native_sound_name
+
+
+def custom_sound_path_for_sound_cue(cue: SoundCue) -> Path | None:
+    settings = sound_event_settings_for_cue(cue)
+    if not settings.enabled or settings.mode != SoundMode.CUSTOM_FILE:
+        return None
+    return resolve_custom_sound_path(settings.custom_sound_path)
+
+
+def custom_sound_volume_for_sound_cue(cue: SoundCue) -> str | None:
+    settings = sound_event_settings_for_cue(cue)
+    if not settings.enabled or settings.mode != SoundMode.CUSTOM_FILE:
+        return None
+    return settings.custom_sound_volume
 
 
 def native_sound_sequence_for_sound_cue(cue: SoundCue) -> tuple[tuple[str, int], ...]:
